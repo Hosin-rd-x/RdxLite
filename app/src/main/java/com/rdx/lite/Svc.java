@@ -11,6 +11,8 @@ import android.os.ParcelFileDescriptor;
 
 import java.io.File;
 import java.io.FileOutputStream;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 import hev.htproxy.TProxyService;
 
@@ -22,7 +24,10 @@ public class Svc extends VpnService {
     static volatile String link = "";
     static volatile Runnable listener;
 
-    private ParcelFileDescriptor tun;
+    // All start/stop work runs here, one job at a time and in the order it was
+    // requested, off the main thread (the cores are process-global).
+    static final ExecutorService WORK = Executors.newSingleThreadExecutor();
+    private static ParcelFileDescriptor tun;
 
     static void set(int s, String e) {
         state = s;
@@ -41,13 +46,13 @@ public class Svc extends VpnService {
         if (l == null) return START_NOT_STICKY;
         foreground();
         set(CONNECTING, "");
-        new Thread(new Runnable() {
+        WORK.execute(new Runnable() {
             public void run() { up(l); }
-        }).start();
+        });
         return START_NOT_STICKY;
     }
 
-    private synchronized void up(String l) {
+    private void up(String l) {
         down();
         String err = Core.start(l, PORT);
         if (!err.isEmpty()) {
@@ -56,7 +61,7 @@ public class Svc extends VpnService {
         }
         try {
             Builder b = new Builder()
-                    .setSession("RDX Lite")
+                    .setSession(getString(R.string.app_name))
                     .setMtu(1500)
                     .addAddress("172.19.0.1", 30)
                     .addRoute("0.0.0.0", 0)
@@ -95,7 +100,7 @@ public class Svc extends VpnService {
         stopSelf();
     }
 
-    private synchronized void down() {
+    private static void down() {
         try { TProxyService.TProxyStopService(); } catch (Throwable ignored) { }
         try { Core.stop(); } catch (Throwable ignored) { }
         if (tun != null) {
@@ -105,12 +110,12 @@ public class Svc extends VpnService {
     }
 
     private void shutdown() {
-        new Thread(new Runnable() {
+        WORK.execute(new Runnable() {
             public void run() {
                 down();
                 set(IDLE, "");
             }
-        }).start();
+        });
         stopForeground(true);
         stopSelf();
     }
@@ -120,8 +125,13 @@ public class Svc extends VpnService {
 
     @Override
     public void onDestroy() {
-        down();
-        if (state != IDLE) set(IDLE, "");
+        // never block the main thread on native shutdown
+        WORK.execute(new Runnable() {
+            public void run() {
+                down();
+                if (state != IDLE) set(IDLE, "");
+            }
+        });
         super.onDestroy();
     }
 
@@ -137,7 +147,7 @@ public class Svc extends VpnService {
         }
         int pf = Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0;
         PendingIntent pi = PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class), pf);
-        nb.setSmallIcon(R.drawable.ic_launcher).setContentTitle("RDX VPN™ Lite").setContentText("وصل")
+        nb.setSmallIcon(R.drawable.ic_stat).setContentTitle(getString(R.string.app_name)).setContentText("وصل هستی")
                 .setContentIntent(pi).setOngoing(true);
         startForeground(1, nb.build());
     }

@@ -20,25 +20,41 @@ final class Sub {
     static final String URL_SUB = "https://shop.hosinrdx.ir/rdx-server.txt";
 
     static final class Item {
-        final String link, name;
+        final String link;
+        String name;
         final boolean manual;
+        String src; // personal subscription URL this item came from, or null
         volatile int ping = -2; // -2 not tested, -1 failed
         Item(String link, String name, boolean manual) { this.link = link; this.name = name; this.manual = manual; }
     }
 
-    static String fetch() throws Exception {
-        HttpURLConnection c = (HttpURLConnection) new URL(URL_SUB).openConnection();
-        c.setConnectTimeout(15000);
-        c.setReadTimeout(20000);
-        c.setRequestProperty("User-Agent", "RdxLite");
-        InputStream in = c.getInputStream();
-        ByteArrayOutputStream o = new ByteArrayOutputStream();
-        byte[] b = new byte[8192];
-        int n;
-        while ((n = in.read(b)) > 0) o.write(b, 0, n);
-        in.close();
-        c.disconnect();
-        return o.toString("UTF-8");
+    static String fetch() throws Exception { return fetch(URL_SUB); }
+
+    static String fetch(String url) throws Exception {
+        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+        try {
+            c.setInstanceFollowRedirects(true);
+            c.setConnectTimeout(15000);
+            c.setReadTimeout(20000);
+            c.setRequestProperty("User-Agent", "RdxLite");
+            int code = c.getResponseCode();
+            if (code / 100 != 2) throw new Exception("HTTP " + code);
+            InputStream in = c.getInputStream();
+            try {
+                ByteArrayOutputStream o = new ByteArrayOutputStream();
+                byte[] b = new byte[8192];
+                int n;
+                while ((n = in.read(b)) > 0) {
+                    o.write(b, 0, n);
+                    if (o.size() > (2 << 20)) break; // a subscription is never this big
+                }
+                return o.toString("UTF-8");
+            } finally {
+                in.close();
+            }
+        } finally {
+            c.disconnect();
+        }
     }
 
     static boolean v2ray(String l) {
