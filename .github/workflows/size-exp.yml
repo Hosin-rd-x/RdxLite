@@ -23,7 +23,7 @@ jobs:
           for v in a b; do
             for abi in arm64 arm; do
               if [ $abi = arm64 ]; then CC=$TC/aarch64-linux-android21-clang; else CC=$TC/armv7a-linux-androideabi21-clang; fi
-              CGO_ENABLED=1 GOOS=android GOARCH=$abi GOARM=7 CC=$CC go build -buildmode=c-shared -trimpath -ldflags="-s -w -buildid=" -o out/$v-$abi.so ./exp/$v
+              CGO_ENABLED=1 GOOS=android GOARCH=$abi GOARM=7 CC=$CC go build -buildmode=c-shared -trimpath -ldflags="-s -w -buildid= -checklinkname=0" -o out/$v-$abi.so ./exp/$v
             done
           done
           ls -l out/*.so
