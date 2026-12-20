@@ -225,7 +225,7 @@ object LayoutPlanner {
         if (layout.protocolOrder.isEmpty()) return members
         val rank = layout.protocolOrder.mapIndexed { i, s -> s.lowercase() to i }.toMap()
         return members.withIndex()
-            .sortedWith(compareBy<IndexedValue<VpnProfile>>({ rank[protocolOf(it.value)] ?: Int.MAX_VALUE }, { it.index }))
+            .sortedWith(compareBy<IndexedValue<VpnProfile>>({ protocolOf(it.value).let { pr -> rank[pr] ?: rank[pr.substringBefore(' ')] } ?: Int.MAX_VALUE }, { it.index }))
             .map { it.value }
     }
 
