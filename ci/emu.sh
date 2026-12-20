@@ -33,9 +33,12 @@ echo "=== per-protocol ping from the emulator (Ping.measure, RDX VPN's method)"
 adb logcat -d -s RDXPING:I | tail -30
 grep -q "RDXSELFTEST: PASS" /tmp/self.txt || { echo "SELFTEST FAILED"; adb logcat -d | grep -iE "rdx|hev|UnsatisfiedLink|FATAL" | tail -40; exit 1; }
 
+SZ=$(adb shell wm size | grep -o "[0-9]*x[0-9]*" | tail -1); W=${SZ%x*}; H=${SZ#*x}
+echo "screen ${W}x${H} density $(adb shell wm density | tr -d '\r' | tail -1)"
+swipe_up() { adb shell input swipe $((W/2)) $((H*3/4)) $((W/2)) $((H/4)) 400; }
 echo "=== launcher icon"
 adb shell input keyevent 3; sleep 2
-adb shell input swipe 540 1800 540 400 300; sleep 3
+adb shell input swipe $((W/2)) $((H*9/10)) $((W/2)) $((H/5)) 300; sleep 3
 adb exec-out screencap -p > shots/v131-0-launcher.png
 adb shell input keyevent 3; sleep 1
 
@@ -54,9 +57,9 @@ died "after add"
 if tap_text "تست تأخیر"; then sleep 15; adb exec-out screencap -p > shots/v131-4-ping.png; else echo "ping button not found"; fi
 died "after ping"
 if tap_text "باز کردن"; then sleep 2; adb exec-out screencap -p > shots/v131-5-group.png; else echo "no collapsible group"; fi
-adb shell input swipe 540 1500 540 700 400; sleep 2
+swipe_up; sleep 2
 adb exec-out screencap -p > shots/v131-6-group-scrolled.png
-adb shell input swipe 540 1500 540 700 400; sleep 2
+swipe_up; sleep 2
 adb exec-out screencap -p > shots/v131-6b-group-scrolled.png
 died "after expand"
 ui_has 'ms' || true; python3 - <<'P'
@@ -90,7 +93,7 @@ if [ "$CONNECTED" = yes ]; then
   adb logcat -d -s RDXTIME:I | tail -4
 fi
 echo "=== short screen (<700dp)"
-adb shell wm size 1080x1500; sleep 4
+adb shell wm size ${W}x$((H*3/4)); sleep 4
 adb exec-out screencap -p > shots/v131-11-short.png
 adb shell wm size reset; sleep 2
 adb logcat -d | grep -A20 "FATAL EXCEPTION" | head -40

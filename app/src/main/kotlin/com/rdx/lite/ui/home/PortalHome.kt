@@ -842,12 +842,14 @@ private fun PortalDoor(
                     Text(
                         text = "Lite",
                         color = ink,
-                        fontSize = with(density) { (doorSize * 0.055f).toSp() },
+                        fontSize = with(density) { (doorSize * 0.07f).toSp() },
+                        lineHeight = with(density) { (doorSize * 0.07f).toSp() },
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         softWrap = false,
+                        // just under the glyph's bottom-left foot, not on top of it
                         modifier = Modifier.align(androidx.compose.ui.AbsoluteAlignment.BottomLeft)
-                            .offset(y = doorSize * 0.06f),
+                            .offset(x = -(doorSize * 0.02f), y = doorSize * 0.095f),
                     )
                 }
             }
