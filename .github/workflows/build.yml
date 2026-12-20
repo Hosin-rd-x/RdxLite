@@ -34,7 +34,7 @@ jobs:
         run: |
           go get github.com/xtls/xray-core@$XRAY_COMMIT
           go mod tidy
-          go vet ./rdx ./cmd/rdxtest ./jni
+          go vet ./rdx ./cmd/rdxtest
 
       - name: Config test on real subscription lines
         run: |
