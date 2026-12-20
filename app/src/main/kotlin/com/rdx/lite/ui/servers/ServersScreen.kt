@@ -771,7 +771,7 @@ fun AddDialog(
                 OutlinedTextField(
                     value = text,
                     onValueChange = { text = it },
-                    placeholder = { Text("vless  vmess  trojan  ss  ssh  IKEv2  https", style = MaterialTheme.typography.bodySmall) },
+                    placeholder = { Text(stringResource(R.string.link_hint), style = MaterialTheme.typography.bodySmall) },
                     textStyle = MaterialTheme.typography.bodySmall.copy(textDirection = TextDirection.Ltr),
                     minLines = 3,
                     maxLines = 6,

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- full build (Xray); the mini flavor overrides these -->
+    <bool name="mini">false</bool>
+    <string name="brand_tag" translatable="false">Lite</string>
+    <string name="link_hint" translatable="false">vless  vmess  trojan  ss  ssh  IKEv2  https</string>
+    <string name="no_link">لینکی پیدا نشد؛ vless، vmess، trojan، ss، ssh، IKEv2 یا لینک اشتراک</string>
+</resources>

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Mini: no Xray, only SSH + IKEv2 -->
+    <bool name="mini">true</bool>
+    <string name="brand_tag" translatable="false">Mini</string>
+    <string name="link_hint" translatable="false">ssh  IKEv2  https</string>
+    <string name="no_link">لینکی پیدا نشد؛ نسخه Mini فقط ssh، IKEv2 یا لینک اشتراک را می‌گیرد</string>
+</resources>
