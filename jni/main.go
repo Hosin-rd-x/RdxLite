@@ -39,10 +39,15 @@ func Java_com_rdx_lite_Core_start(env *C.JNIEnv, _ C.jclass, link C.jstring, por
 
 //export Java_com_rdx_lite_Core_check
 func Java_com_rdx_lite_Core_check(env *C.JNIEnv, _ C.jclass, link C.jstring) C.jstring {
-	if _, err := rdx.Config(gostr(env, link), 1080); err != nil {
+	if err := rdx.Check(gostr(env, link)); err != nil {
 		return jstr(env, err.Error())
 	}
 	return jstr(env, "")
+}
+
+//export Java_com_rdx_lite_Core_delay
+func Java_com_rdx_lite_Core_delay(env *C.JNIEnv, _ C.jclass, link C.jstring, timeout C.jint) C.jint {
+	return C.jint(rdx.Delay(gostr(env, link), int(timeout)))
 }
 
 //export Java_com_rdx_lite_Core_stop

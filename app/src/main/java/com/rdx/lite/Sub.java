@@ -7,25 +7,65 @@ import org.json.JSONObject;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
-import java.net.InetSocketAddress;
-import java.net.Socket;
 import java.net.URI;
 import java.net.URL;
 import java.net.URLDecoder;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ThreadFactory;
 
-/** Subscription download/parse and quick TCP ping. */
+/** Subscription download/parse, check cache and the shared delay-test pool. */
 final class Sub {
     static final String URL_SUB = "https://shop.hosinrdx.ir/rdx-server.txt";
+
+    /** Last real delay per link: absent = not tested, 0 = testing, -1 = failed, >0 = ms. */
+    static final Map<String, Integer> DELAYS = new ConcurrentHashMap<String, Integer>();
+
+    /** Delay tests: at most 4 at once (weak phones), daemon threads, low priority. */
+    static final ExecutorService TEST = Executors.newFixedThreadPool(4, new ThreadFactory() {
+        public Thread newThread(Runnable r) {
+            Thread t = new Thread(r, "rdx-test");
+            t.setDaemon(true);
+            t.setPriority(Thread.NORM_PRIORITY - 1);
+            return t;
+        }
+    });
+
+    private static final Map<String, Boolean> CHECKED = new HashMap<String, Boolean>();
+
+    /** Core.check with a cache: a link is only built once per process. */
+    static boolean ok(String l) {
+        synchronized (CHECKED) {
+            Boolean b = CHECKED.get(l);
+            if (b != null) return b;
+        }
+        boolean r;
+        if (IkeLink.isIke(l)) r = IkeLink.parse(l) != null; // checked in Java, Android's own IKEv2 client runs it
+        else try { r = Core.check(l).isEmpty(); } catch (Throwable t) { r = false; }
+        synchronized (CHECKED) { CHECKED.put(l, r); }
+        return r;
+    }
+
+    static final int XRAY = 0, SSH = 1, IKE = 2;
+
+    static int kind(String l) {
+        if (IkeLink.isIke(l)) return IKE;
+        if (l.regionMatches(true, 0, "ssh://", 0, 6)) return SSH;
+        return XRAY;
+    }
 
     static final class Item {
         final String link;
         String name;
         final boolean manual;
+        final int kind;
         String src; // personal subscription URL this item came from, or null
-        volatile int ping = -2; // -2 not tested, -1 failed
-        Item(String link, String name, boolean manual) { this.link = link; this.name = name; this.manual = manual; }
+        Item(String link, String name, boolean manual) { this.link = link; this.name = name; this.manual = manual; this.kind = kind(link); }
     }
 
     static String fetch() throws Exception { return fetch(URL_SUB); }
@@ -57,11 +97,12 @@ final class Sub {
         }
     }
 
-    static boolean v2ray(String l) {
+    /** Line kinds this app can run: Xray (vless, vmess, trojan, ss), SSH, and IKEv2 (zedsecure:// ikev2). */
+    static boolean supported(String l) {
         int i = l.indexOf("://");
         if (i <= 0) return false;
         String s = l.substring(0, i).toLowerCase();
-        return s.equals("vless") || s.equals("vmess") || s.equals("trojan") || s.equals("ss");
+        return s.equals("vless") || s.equals("vmess") || s.equals("trojan") || s.equals("ss") || s.equals("ssh") || s.equals("zedsecure");
     }
 
     static List<Item> parse(String text, boolean manual) {
@@ -73,16 +114,18 @@ final class Sub {
         }
         for (String raw : text.split("\\r?\\n")) {
             String l = raw.trim();
-            if (!v2ray(l)) continue;
-            String err;
-            try { err = Core.check(l); } catch (Throwable t) { err = "x"; }
-            if (!err.isEmpty()) continue;
+            if (!supported(l)) continue;
+            if (!ok(l)) continue;
             out.add(new Item(l, name(l), manual));
         }
         return out;
     }
 
     static String name(String l) {
+        if (IkeLink.isIke(l)) {
+            IkeLink.Profile p = IkeLink.parse(l);
+            return p != null ? p.name : "IKEv2";
+        }
         if (l.startsWith("vmess://")) {
             try {
                 String b = l.substring(8);
@@ -129,18 +172,11 @@ final class Sub {
         }
     }
 
-    static int ping(String l) {
-        String[] hp = hostPort(l);
-        if (hp == null || hp[0] == null) return -1;
-        Socket s = new Socket();
-        try {
-            long t = System.nanoTime();
-            s.connect(new InetSocketAddress(hp[0], Integer.parseInt(hp[1])), 4000);
-            return (int) ((System.nanoTime() - t) / 1000000);
-        } catch (Exception e) {
-            return -1;
-        } finally {
-            try { s.close(); } catch (Exception ignored) { }
-        }
+    /** Real delay through Xray (blocking; call from a background thread). Updates DELAYS. */
+    static int delay(String l, int timeoutMs) {
+        int d;
+        try { d = Core.delay(l, timeoutMs); } catch (Throwable t) { d = -1; }
+        DELAYS.put(l, d > 0 ? d : -1);
+        return d;
     }
 }

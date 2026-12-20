@@ -28,6 +28,7 @@ import (
 type socksServer struct {
 	ln     gonet.Listener
 	inst   *core.Instance
+	ssh    *sshDialer // set for ssh:// links instead of inst
 	ctx    context.Context
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
@@ -35,13 +36,13 @@ type socksServer struct {
 	conns  map[gonet.Conn]struct{}
 }
 
-func startSocks(inst *core.Instance, port uint32) (*socksServer, error) {
+func startSocks(inst *core.Instance, sd *sshDialer, port uint32) (*socksServer, error) {
 	ln, err := gonet.Listen("tcp", "127.0.0.1:"+strconv.Itoa(int(port)))
 	if err != nil {
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	s := &socksServer{ln: ln, inst: inst, ctx: ctx, cancel: cancel, conns: map[gonet.Conn]struct{}{}}
+	s := &socksServer{ln: ln, inst: inst, ssh: sd, ctx: ctx, cancel: cancel, conns: map[gonet.Conn]struct{}{}}
 	s.wg.Add(1)
 	go s.serve()
 	return s, nil
@@ -70,6 +71,9 @@ func (s *socksServer) close() {
 	}
 	s.conns = nil
 	s.mu.Unlock()
+	if s.ssh != nil {
+		s.ssh.Close() // also ends every open channel
+	}
 	s.wg.Wait()
 }
 
@@ -168,10 +172,18 @@ func (s *socksServer) handle(c gonet.Conn) {
 	switch q[1] {
 	case 1: // CONNECT
 		c.SetDeadline(time.Time{})
-		s.connect(c, net.TCPDestination(addr, net.Port(port)))
+		if s.ssh != nil {
+			s.sshConnect(c, gonet.JoinHostPort(addr.String(), strconv.Itoa(int(port))))
+		} else {
+			s.connect(c, net.TCPDestination(addr, net.Port(port)))
+		}
 	case 3: // UDP ASSOCIATE
 		c.SetDeadline(time.Time{})
-		s.associate(c)
+		if s.ssh != nil {
+			s.sshAssociate(c)
+		} else {
+			s.associate(c)
+		}
 	default:
 		reply(c, 7, nil, 0)
 	}
@@ -291,6 +303,74 @@ func (s *socksServer) associate(c gonet.Conn) {
 		}
 	}()
 	// Block until the control connection closes.
+	io.Copy(io.Discard, c)
+}
+
+// sshConnect relays one CONNECT through an SSH direct-tcpip channel.
+func (s *socksServer) sshConnect(c gonet.Conn, addr string) {
+	up, err := s.ssh.Dial(addr)
+	if err != nil {
+		reply(c, 5, nil, 0)
+		return
+	}
+	defer up.Close()
+	if !s.track(up, true) {
+		return
+	}
+	defer s.track(up, false)
+	reply(c, 0, gonet.IPv4zero, 0)
+	done := make(chan struct{})
+	go func() {
+		io.Copy(up, c)
+		if cw, ok := up.(interface{ CloseWrite() error }); ok {
+			cw.CloseWrite()
+		}
+		close(done)
+	}()
+	io.Copy(c, up)
+	c.Close()
+	<-done
+}
+
+// sshAssociate: SSH carries no UDP, so DNS datagrams (port 53) are answered
+// with DNS-over-TCP through the tunnel; other datagrams are dropped (apps fall
+// back to TCP, as QUIC does).
+func (s *socksServer) sshAssociate(c gonet.Conn) {
+	pc, err := gonet.ListenUDP("udp", &gonet.UDPAddr{IP: gonet.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		reply(c, 1, nil, 0)
+		return
+	}
+	defer pc.Close()
+	la := pc.LocalAddr().(*gonet.UDPAddr)
+	reply(c, 0, la.IP, la.Port)
+	go func() {
+		b := make([]byte, 65536)
+		for {
+			n, from, err := pc.ReadFrom(b)
+			if err != nil {
+				return
+			}
+			if n < 4 || b[2] != 0 {
+				continue
+			}
+			r := &sliceReader{b: b[3:n]}
+			a, p, err := readAddr(r)
+			if err != nil || p != 53 || !a.Family().IsIP() {
+				continue
+			}
+			hdr := append([]byte(nil), b[:3+r.off]...)
+			q := append([]byte(nil), b[3+r.off:n]...)
+			dst := gonet.JoinHostPort(a.IP().String(), "53")
+			go func() {
+				ans, err := dnsOverTCP(s.ssh.Dial, dst, q)
+				if err != nil {
+					return
+				}
+				pc.WriteTo(append(hdr, ans...), from)
+			}()
+		}
+	}()
 	io.Copy(io.Discard, c)
 }
 

@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/net/proxy"
@@ -26,7 +27,7 @@ func name(l string) string {
 			return n
 		}
 	}
-	return l[:strings.Index(l, "://")] + " (vmess)"
+	return l[:strings.Index(l, "://")] + " (no name)"
 }
 
 func main() {
@@ -38,6 +39,8 @@ func main() {
 		}
 	}
 	ok, bad, skip, httpOK, udpOK := 0, 0, 0, 0, 0
+	var links []string
+	sshLines, sshOK := 0, 0
 	sc := bufio.NewScanner(strings.NewReader(text))
 	sc.Buffer(make([]byte, 1<<20), 1<<20)
 	port := uint32(20800)
@@ -48,18 +51,27 @@ func main() {
 			continue
 		}
 		switch strings.ToLower(l[:i]) {
-		case "vless", "vmess", "trojan", "ss":
+		case "vless", "vmess", "trojan", "ss", "ssh":
 		default:
 			skip++
 			continue
 		}
 		port++
-		if _, err := rdx.Config(l, port); err != nil {
+		links = append(links, l)
+		isSSH := strings.EqualFold(l[:i], "ssh")
+		if isSSH {
+			sshLines++
+		}
+		if err := rdx.Check(l); err != nil {
 			fmt.Printf("BUILD-FAIL %s: %v\n", name(l), err)
 			bad++
 			continue
 		}
 		if err := rdx.Start(l, port); err != nil {
+			if isSSH { // SSH connects at start: a dead server is a network failure, not a build failure
+				fmt.Printf("SSH-NET-FAIL %s: %v\n", name(l), err)
+				continue
+			}
 			fmt.Printf("START-FAIL %s: %v\n", name(l), err)
 			bad++
 			continue
@@ -74,6 +86,9 @@ func main() {
 			fmt.Printf("OK %s: HTTP %d in %dms\n", name(l), resp.StatusCode, time.Since(t0).Milliseconds())
 			resp.Body.Close()
 			httpOK++
+			if isSSH {
+				sshOK++
+			}
 		}
 		if e := udpDNS(port); e != nil {
 			fmt.Printf("  UDP-FAIL %s: %v\n", name(l), e)
@@ -85,7 +100,9 @@ func main() {
 		ok++
 	}
 	fmt.Printf("built+started=%d failed=%d skipped(non-v2ray)=%d http-ok=%d udp-ok=%d\n", ok, bad, skip, httpOK, udpOK)
-	if bad > 0 || httpOK == 0 || udpOK == 0 {
+	fmt.Printf("ssh lines=%d ssh http-ok=%d\n", sshLines, sshOK)
+	delayOK := delayTest(links)
+	if bad > 0 || httpOK == 0 || udpOK == 0 || !delayOK || (sshLines > 0 && sshOK == 0) {
 		os.Exit(1)
 	}
 }
@@ -128,4 +145,59 @@ func udpDNS(port uint32) error {
 		}
 	}
 	return fmt.Errorf("no DNS reply")
+}
+
+// delayTest checks rdx.Delay (the app's auto-select probe): a dead server must
+// give -1 within its timeout, and the real servers are probed 4 at a time,
+// like the app, while another instance is running. Passes if at least one
+// answers. Prints the order the app would try them in.
+func delayTest(links []string) bool {
+	dead := "trojan://pw@192.0.2.1:443?security=tls&sni=example.com#dead"
+	t0 := time.Now()
+	if d := rdx.Delay(dead, 2000); d != -1 {
+		fmt.Printf("DELAY-FAIL dead server gave %d\n", d)
+		return false
+	}
+	if el := time.Since(t0); el > 3*time.Second {
+		fmt.Printf("DELAY-FAIL dead server took %v\n", el)
+		return false
+	}
+	// a running main instance must not disturb the probes
+	if len(links) > 0 {
+		if err := rdx.Start(links[0], 20799); err == nil {
+			defer rdx.Stop()
+		}
+	}
+	res := make([]int, len(links))
+	sem := make(chan struct{}, 4)
+	var wg sync.WaitGroup
+	t1 := time.Now()
+	for i, l := range links {
+		wg.Add(1)
+		go func(i int, l string) {
+			defer wg.Done()
+			sem <- struct{}{}
+			res[i] = rdx.Delay(l, 4000)
+			<-sem
+		}(i, l)
+	}
+	wg.Wait()
+	good := 0
+	best, bestD := -1, 1<<30
+	for i, l := range links {
+		if res[i] > 0 {
+			good++
+			if res[i] < bestD {
+				best, bestD = i, res[i]
+			}
+			fmt.Printf("DELAY %s: %dms\n", name(l), res[i])
+		} else {
+			fmt.Printf("DELAY %s: no answer\n", name(l))
+		}
+	}
+	fmt.Printf("delay probes: %d/%d answered, all done in %dms\n", good, len(links), time.Since(t1).Milliseconds())
+	if best >= 0 {
+		fmt.Printf("auto would pick: %s (%dms)\n", name(links[best]), bestD)
+	}
+	return good > 0
 }

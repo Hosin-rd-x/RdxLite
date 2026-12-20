@@ -442,11 +442,34 @@ var (
 	srv  *socksServer
 )
 
+// Check validates a link without starting anything (no network for ssh).
+func Check(link string) error {
+	if isSSH(link) {
+		_, err := parseSSH(link)
+		return err
+	}
+	_, err := Config(link, 0)
+	return err
+}
+
 // Start runs a new instance plus the local SOCKS5 server, stopping any previous one.
 func Start(link string, socksPort uint32) error {
 	mu.Lock()
 	defer mu.Unlock()
 	stopLocked()
+	if isSSH(link) {
+		d, err := newSSHDialer(link)
+		if err != nil {
+			return err
+		}
+		s, err := startSocks(nil, d, socksPort)
+		if err != nil {
+			d.Close()
+			return err
+		}
+		srv = s
+		return nil
+	}
 	cfg, err := Config(link, socksPort)
 	if err != nil {
 		return err
@@ -459,7 +482,7 @@ func Start(link string, socksPort uint32) error {
 		in.Close()
 		return err
 	}
-	s, err := startSocks(in, socksPort)
+	s, err := startSocks(in, nil, socksPort)
 	if err != nil {
 		in.Close()
 		return err

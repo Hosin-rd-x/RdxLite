@@ -1,8 +1,5 @@
 package com.rdx.lite;
 
-import android.animation.ObjectAnimator;
-import android.animation.PropertyValuesHolder;
-import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ClipData;
@@ -11,9 +8,12 @@ import android.content.Context;
 import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.SharedPreferences;
-import android.graphics.Typeface;
+import android.content.res.ColorStateList;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.InsetDrawable;
+import android.graphics.drawable.LayerDrawable;
+import android.graphics.drawable.RippleDrawable;
 import android.net.VpnService;
 import android.os.Build;
 import android.os.Bundle;
@@ -21,12 +21,14 @@ import android.os.Handler;
 import android.os.Looper;
 import android.text.InputType;
 import android.text.TextUtils;
+import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.BaseAdapter;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.TextView;
@@ -39,125 +41,173 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 public class MainActivity extends Activity {
-    // Soft rose + lavender on deep plum. Text colours >= 4.5:1 on BG and CARD.
-    static final int BG = 0xFF1B1420, CARD = 0xFF281E2E, CARD_SEL = 0xFF34263B,
-            ROSE = 0xFFF4A7C3, LAV = 0xFFC9B8FF, TXT = 0xFFF8EEF4, MUTED = 0xFFBDAEC2,
-            ERR = 0xFFFF9AAB, ON_ROSE = 0xFF2A1420, LINE = 0x44F4A7C3;
-    static final String NAME = "ریحانه VPN";
+    static final String AUTO = "auto";
+    static final int REQ_VPN = 7, REQ_IKE = 8;
 
     final Handler ui = new Handler(Looper.getMainLooper());
+    /** Parsing, prefs and downloads: one background thread, so nothing heavy runs on the UI thread. */
+    final ExecutorService bg = Executors.newSingleThreadExecutor();
     final List<Sub.Item> mine = new ArrayList<Sub.Item>();   // manual + personal subscriptions
     final List<Sub.Item> rdx = new ArrayList<Sub.Item>();    // RDX subscription
-    final List<Object> rows = new ArrayList<Object>();       // String header | Boolean hint | Sub.Item
+    final List<Object> rows = new ArrayList<Object>();       // Header | String hint | Sub.Item
     final Object prefLock = new Object();
+    final Sub.Item autoItem = new Sub.Item(AUTO, "بهترین سرور (خودکار)", false);
     SharedPreferences sp;
-    String selected = "";
-    TextView status, connect;
-    View ring;
-    ObjectAnimator pulse;
+    String selected = AUTO;
+    ConnectView connect;
+    TextView line1, line2;
+    ImageView refresh;
     Adapter adapter;
     float dp;
-    int lastState = -1;
+    boolean loaded, pinging, refreshing, ikeOk;
+    Sub.Item pendingIke;
+
+    static final class Header {
+        final String title, action;
+        final Runnable run;
+        Header(String title, String action, Runnable run) { this.title = title; this.action = action; this.run = run; }
+    }
+
+    // ---------- lifecycle ----------
 
     @Override
     protected void onCreate(Bundle b) {
         super.onCreate(b);
         dp = getResources().getDisplayMetrics().density;
         sp = getSharedPreferences("rdx", MODE_PRIVATE);
-        selected = sp.getString("sel", "");
-        getWindow().setStatusBarColor(BG);
-        getWindow().setNavigationBarColor(BG);
-        boolean shortScreen = getResources().getDisplayMetrics().heightPixels / dp < 620;
+        ikeOk = IkeLink.supported(this);
+        // v1.2.0: auto (best server) becomes the default once; a later manual pick is remembered
+        if (!sp.contains("v12")) sp.edit().putString("sel", AUTO).putBoolean("v12", true).apply();
+        selected = sp.getString("sel", AUTO);
+        getWindow().setStatusBarColor(Ui.BG);
+        getWindow().setNavigationBarColor(Ui.BG);
+        boolean small = getResources().getDisplayMetrics().heightPixels / dp < 700;
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(BG);
+        root.setBackgroundColor(Ui.BG);
         root.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
-        root.setPadding(px(16), px(14), px(16), 0);
+        root.setPadding(px(16), px(8), px(16), 0);
 
+        // brand row: mark + name, refresh at the far end
         LinearLayout top = new LinearLayout(this);
         top.setGravity(Gravity.CENTER_VERTICAL);
+        ImageView mark = new ImageView(this);
+        mark.setImageResource(R.drawable.ic_stat);
+        mark.setImageTintList(ColorStateList.valueOf(Ui.ACCENT));
+        top.addView(mark, new LinearLayout.LayoutParams(px(20), px(20)));
         TextView title = new TextView(this);
-        title.setText(NAME);
-        title.setTextColor(ROSE);
-        title.setTextSize(24);
-        title.setTypeface(Typeface.DEFAULT_BOLD);
+        title.setText(R.string.app_name);
+        title.setTextColor(Ui.TEXT);
+        title.setTextSize(18);
+        title.setTypeface(Ui.MEDIUM);
+        title.setPadding(px(8), 0, px(8), 0);
         top.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
-        top.addView(pill("بروزرسانی", false, new View.OnClickListener() { public void onClick(View v) { refreshAll(true); } }));
-        root.addView(top);
+        refresh = new ImageView(this);
+        refresh.setImageResource(R.drawable.ic_refresh);
+        refresh.setImageTintList(ColorStateList.valueOf(Ui.TEXT2));
+        refresh.setScaleType(ImageView.ScaleType.CENTER);
+        refresh.setContentDescription("بروزرسانی سرورها");
+        refresh.setBackground(borderless());
+        refresh.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { refreshAll(true); } });
+        top.addView(refresh, new LinearLayout.LayoutParams(px(48), px(48)));
+        root.addView(top, new LinearLayout.LayoutParams(-1, px(52)));
 
-        // Connect button; a thin ring behind it pulses while connecting.
-        int size = px(shortScreen ? 140 : 168);
-        FrameLayout stage = new FrameLayout(this);
-        ring = new View(this);
-        GradientDrawable rg = new GradientDrawable();
-        rg.setShape(GradientDrawable.OVAL);
-        rg.setColor(0x00000000);
-        rg.setStroke(px(2), ROSE);
-        ring.setBackground(rg);
-        ring.setAlpha(0f);
-        stage.addView(ring, new FrameLayout.LayoutParams(size, size, Gravity.CENTER));
-        connect = new TextView(this);
-        connect.setGravity(Gravity.CENTER);
-        connect.setTextSize(19);
-        connect.setTypeface(Typeface.DEFAULT_BOLD);
-        connect.setClickable(true);
+        // the connect control, with the chosen server right under it
+        int size = px(small ? 132 : 168);
+        connect = new ConnectView(this);
         connect.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { toggle(); } });
-        stage.addView(connect, new FrameLayout.LayoutParams(size, size, Gravity.CENTER));
-        LinearLayout.LayoutParams sl = new LinearLayout.LayoutParams(-1, size + px(36));
-        sl.topMargin = px(shortScreen ? 4 : 14);
-        root.addView(stage, sl);
+        LinearLayout.LayoutParams cl = new LinearLayout.LayoutParams(size, size);
+        cl.gravity = Gravity.CENTER_HORIZONTAL;
+        cl.topMargin = px(small ? 4 : 20);
+        root.addView(connect, cl);
 
-        status = new TextView(this);
-        status.setGravity(Gravity.CENTER);
-        status.setTextSize(14);
-        status.setMaxLines(2);
-        status.setEllipsize(TextUtils.TruncateAt.END);
-        status.setPadding(0, 0, 0, px(12));
-        root.addView(status, new LinearLayout.LayoutParams(-1, -2));
-
-        LinearLayout acts = new LinearLayout(this);
-        acts.setGravity(Gravity.CENTER_VERTICAL);
-        TextView add = pill("+  افزودن کانفیگ شخصی", true, new View.OnClickListener() { public void onClick(View v) { addDialog(); } });
-        add.setGravity(Gravity.CENTER);
-        acts.addView(add, new LinearLayout.LayoutParams(0, -2, 1));
-        acts.addView(new View(this), new LinearLayout.LayoutParams(px(8), 1));
-        acts.addView(pill("تست پینگ", false, new View.OnClickListener() { public void onClick(View v) { pingAll(); } }));
-        root.addView(acts);
+        line1 = new TextView(this);
+        line1.setGravity(Gravity.CENTER);
+        line1.setTextColor(Ui.TEXT);
+        line1.setTextSize(16);
+        line1.setTypeface(Ui.MEDIUM);
+        line1.setSingleLine(true);
+        line1.setEllipsize(TextUtils.TruncateAt.END);
+        line1.setTextDirection(View.TEXT_DIRECTION_FIRST_STRONG);
+        LinearLayout.LayoutParams l1 = new LinearLayout.LayoutParams(-1, -2);
+        l1.topMargin = px(small ? 10 : 20);
+        root.addView(line1, l1);
+        line2 = new TextView(this);
+        line2.setGravity(Gravity.CENTER);
+        line2.setTextSize(13);
+        line2.setMaxLines(2);
+        line2.setEllipsize(TextUtils.TruncateAt.END);
+        line2.setPadding(px(8), px(4), px(8), 0);
+        root.addView(line2, new LinearLayout.LayoutParams(-1, -2));
 
         ListView list = new ListView(this);
         list.setDivider(null);
         list.setDividerHeight(0);
         list.setSelector(android.R.color.transparent);
         list.setClipToPadding(false);
-        list.setPadding(0, px(6), 0, px(16));
+        list.setPadding(0, px(4), 0, px(16));
         list.setVerticalScrollBarEnabled(false);
+        list.setOverScrollMode(View.OVER_SCROLL_NEVER);
         adapter = new Adapter();
         list.setAdapter(adapter);
-        root.addView(list, new LinearLayout.LayoutParams(-1, 0, 1));
+        LinearLayout.LayoutParams ll = new LinearLayout.LayoutParams(-1, 0, 1);
+        ll.topMargin = px(small ? 6 : 20);
+        root.addView(list, ll);
         setContentView(root);
 
-        rdx.addAll(Sub.parse(sp.getString("sub", ""), false));
-        rebuildMine();
-        Svc.listener = new Runnable() { public void run() { ui.post(new Runnable() { public void run() { render(); } }); } };
-        render();
+        Svc.listener = new Runnable() { public void run() { ui.post(svcChanged); } };
+        renderState();
+        rebuildRows();
+
+        // load the native core and saved servers off the UI thread, then download fresh lists
+        final String cached = sp.getString("sub", "");
+        bg.execute(new Runnable() {
+            public void run() {
+                final List<Sub.Item> r = Sub.parse(cached, false);
+                final List<Sub.Item> m = loadMine();
+                ui.post(new Runnable() {
+                    public void run() {
+                        if (isFinishing()) return;
+                        rdx.clear();
+                        rdx.addAll(r);
+                        mine.clear();
+                        mine.addAll(m);
+                        loaded = true;
+                        dataChanged();
+                    }
+                });
+            }
+        });
         refreshAll(false);
     }
 
     @Override
     protected void onDestroy() {
         Svc.listener = null;
-        if (pulse != null) pulse.cancel();
+        ui.removeCallbacksAndMessages(null);
+        bg.shutdown();
         super.onDestroy();
     }
 
     @Override
     protected void onResume() {
         super.onResume();
-        render();
+        resyncIke();
+        renderState();
     }
+
+    @Override
+    protected void onPause() {
+        ui.removeCallbacks(ikeWatch);
+        super.onPause();
+    }
+
+    // ---------- small helpers ----------
 
     int px(int v) { return (int) (v * dp + 0.5f); }
 
@@ -169,23 +219,44 @@ public class MainActivity extends Activity {
         return g;
     }
 
-    TextView pill(String t, boolean primary, View.OnClickListener l) {
-        TextView v = new TextView(this);
-        v.setText(t);
-        v.setTextSize(14);
-        v.setSingleLine(true);
-        v.setPadding(px(14), px(11), px(14), px(11));
-        if (primary) {
-            v.setTextColor(ON_ROSE);
-            v.setTypeface(Typeface.DEFAULT_BOLD);
-            v.setBackground(round(ROSE, px(22), 0));
-        } else {
-            v.setTextColor(ROSE);
-            v.setBackground(round(CARD, px(22), 0x66F4A7C3));
+    Drawable borderless() {
+        TypedValue tv = new TypedValue();
+        getTheme().resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, tv, true);
+        return getDrawable(tv.resourceId);
+    }
+
+    /** Row background: surface card with a ripple, 2dp transparent inset top and bottom (4dp gap between rows). */
+    Drawable rowBg(boolean sel) {
+        GradientDrawable shape = round(sel ? Ui.SURFACE2 : Ui.SURFACE, px(12), sel ? Ui.ACCENT_DIM : 0);
+        GradientDrawable mask = round(0xFFFFFFFF, px(12), 0);
+        return new InsetDrawable(new RippleDrawable(ColorStateList.valueOf(0x1FFFFFFF), shape, mask), 0, px(2), 0, px(2));
+    }
+
+    Drawable radio(boolean on) {
+        GradientDrawable ring = new GradientDrawable();
+        ring.setShape(GradientDrawable.OVAL);
+        ring.setColor(0);
+        ring.setStroke(px(2), on ? Ui.ACCENT : Ui.LINE_STRONG);
+        if (!on) return ring;
+        GradientDrawable dot = new GradientDrawable();
+        dot.setShape(GradientDrawable.OVAL);
+        dot.setColor(Ui.ACCENT);
+        return new LayerDrawable(new Drawable[]{ring, new InsetDrawable(dot, px(5))});
+    }
+
+    /** System dialogs keep their dark theme; only the buttons take the accent. */
+    AlertDialog accent(final AlertDialog d) {
+        d.setOnShowListener(new DialogInterface.OnShowListener() {
+            public void onShow(DialogInterface di) { tintButtons(d); }
+        });
+        return d;
+    }
+
+    void tintButtons(AlertDialog d) {
+        for (int w : new int[]{AlertDialog.BUTTON_POSITIVE, AlertDialog.BUTTON_NEGATIVE, AlertDialog.BUTTON_NEUTRAL}) {
+            TextView b = d.getButton(w);
+            if (b != null) b.setTextColor(w == AlertDialog.BUTTON_POSITIVE ? Ui.ACCENT : Ui.TEXT2);
         }
-        v.setClickable(true);
-        v.setOnClickListener(l);
-        return v;
     }
 
     // ---------- stored data ----------
@@ -203,106 +274,145 @@ public class MainActivity extends Activity {
         return out;
     }
 
-    /** Rebuild the personal list from prefs: manual links, then cached personal subscriptions. */
-    void rebuildMine() {
-        mine.clear();
+    /** The personal list from prefs (any thread): manual links, then cached personal subscriptions. */
+    List<Sub.Item> loadMine() {
+        List<Sub.Item> out = new ArrayList<Sub.Item>();
         JSONObject nm = jobj("names");
         Set<String> seen = new HashSet<String>();
-        for (Sub.Item i : Sub.parse(sp.getString("manual", ""), true)) if (seen.add(i.link)) mine.add(i);
+        for (Sub.Item i : Sub.parse(sp.getString("manual", ""), true)) if (seen.add(i.link)) out.add(i);
         JSONObject cache = jobj("psubc");
         for (String u : psubs()) {
             for (Sub.Item i : Sub.parse(cache.optString(u, ""), true)) {
                 if (!seen.add(i.link)) continue;
                 i.src = u;
-                mine.add(i);
+                out.add(i);
             }
         }
-        for (Sub.Item i : mine) {
+        for (Sub.Item i : out) {
             String n = nm.optString(i.link, "");
             if (!n.isEmpty()) i.name = n;
         }
+        return out;
+    }
+
+    void rebuildMine() {
+        bg.execute(new Runnable() {
+            public void run() {
+                final List<Sub.Item> m = loadMine();
+                ui.post(new Runnable() {
+                    public void run() {
+                        if (isFinishing()) return;
+                        mine.clear();
+                        mine.addAll(m);
+                        dataChanged();
+                    }
+                });
+            }
+        });
     }
 
     Sub.Item find(String link) {
         if (link == null) return null;
+        if (link.equals(AUTO)) return autoItem;
         for (Sub.Item i : mine) if (i.link.equals(link)) return i;
         for (Sub.Item i : rdx) if (i.link.equals(link)) return i;
         return null;
     }
 
-    // ---------- UI state ----------
-
-    void render() {
-        int s = Svc.state;
-        GradientDrawable circle = new GradientDrawable();
-        circle.setShape(GradientDrawable.OVAL);
-        if (s == Svc.CONNECTED) {
-            circle.setOrientation(GradientDrawable.Orientation.TL_BR);
-            circle.setColors(new int[]{ROSE, LAV});
-            connect.setTextColor(ON_ROSE);
-            connect.setText("قطع اتصال");
-        } else if (s == Svc.CONNECTING) {
-            circle.setColor(CARD);
-            circle.setStroke(px(3), LAV);
-            connect.setTextColor(LAV);
-            connect.setText("در حال اتصال");
-        } else {
-            circle.setColor(CARD);
-            circle.setStroke(px(3), ROSE);
-            connect.setTextColor(ROSE);
-            connect.setText("اتصال");
-        }
-        connect.setBackground(circle);
-        if (s != lastState) ringFor(s);
-        lastState = s;
-
-        String st;
-        Sub.Item cur = find(Svc.link);
-        if (s == Svc.CONNECTED) st = "وصل هستی" + (cur != null ? " · " + cur.name : "");
-        else if (s == Svc.CONNECTING) st = "چند لحظه صبر کن…";
-        else if (!TextUtils.isEmpty(Svc.error)) st = Svc.error;
-        else if (mine.isEmpty() && rdx.isEmpty()) st = "در حال دریافت سرورها…";
-        else st = "یک سرور انتخاب کن و اتصال را بزن";
-        status.setText(st);
-        status.setTextColor(s == Svc.IDLE && !TextUtils.isEmpty(Svc.error) ? ERR : MUTED);
-
-        rows.clear();
-        rows.add("کانفیگ‌های من");
-        if (mine.isEmpty()) rows.add(Boolean.TRUE);
-        rows.addAll(mine);
-        rows.add("سرورهای RDX");
-        if (rdx.isEmpty()) rows.add(Boolean.FALSE);
-        rows.addAll(rdx);
-        adapter.notifyDataSetChanged();
+    String nameOf(String link) {
+        Sub.Item i = find(link);
+        return i != null ? i.name : "";
     }
 
-    void ringFor(int s) {
-        if (pulse != null) { pulse.cancel(); pulse = null; }
-        ring.setScaleX(1f);
-        ring.setScaleY(1f);
-        if (s == Svc.CONNECTING) {
-            pulse = ObjectAnimator.ofPropertyValuesHolder(ring,
-                    PropertyValuesHolder.ofFloat("scaleX", 1f, 1.18f),
-                    PropertyValuesHolder.ofFloat("scaleY", 1f, 1.18f),
-                    PropertyValuesHolder.ofFloat("alpha", 0.7f, 0f));
-            pulse.setDuration(1200);
-            pulse.setRepeatCount(ValueAnimator.INFINITE);
-            pulse.start();
-        } else if (s == Svc.CONNECTED) {
-            ring.setScaleX(1.1f);
-            ring.setScaleY(1.1f);
-            ring.setAlpha(0.35f);
-        } else {
-            ring.setAlpha(0f);
+    // ---------- UI state ----------
+
+    /** Service state changed: only the connect control and the two lines, plus a throttled list refresh for delays. */
+    final Runnable svcChanged = new Runnable() {
+        public void run() {
+            renderState();
+            listSoon();
         }
+    };
+
+    final Runnable listNow = new Runnable() {
+        public void run() { adapter.notifyDataSetChanged(); }
+    };
+    boolean listQueued;
+
+    /** At most one list redraw per 250 ms while delay results stream in. */
+    void listSoon() {
+        if (listQueued) return;
+        listQueued = true;
+        ui.postDelayed(new Runnable() {
+            public void run() {
+                listQueued = false;
+                adapter.notifyDataSetChanged();
+            }
+        }, 250);
+    }
+
+    void dataChanged() {
+        if (!AUTO.equals(selected) && find(selected) == null && loaded && !(mine.isEmpty() && rdx.isEmpty())) selected = AUTO;
+        rebuildRows();
+        renderState();
+    }
+
+    void renderState() {
+        int s = Svc.state;
+        connect.setState(s);
+        String a, b = "";
+        int bc = Ui.TEXT2;
+        boolean autoSel = AUTO.equals(selected);
+        if (s == Svc.CONNECTED) {
+            String n = nameOf(Svc.link);
+            a = n.isEmpty() ? "وصل" : n;
+            if (Svc.ike) b = "IKEv2 · کلاینت خود اندروید";
+            else if (Svc.auto) b = "انتخاب خودکار" + (Svc.delay > 0 ? " · \u200E" + Svc.delay + " ms" : "");
+            else b = "انتخاب دستی";
+        } else if (s == Svc.CONNECTING) {
+            a = Svc.auto ? autoItem.name : nameOf(selected);
+            b = Svc.phase.isEmpty() ? "در حال اتصال" : Svc.phase;
+        } else {
+            if (autoSel) {
+                a = autoItem.name;
+                String last = nameOf(sp.getString("lastok", ""));
+                b = last.isEmpty() ? "سریع‌ترین سرور را پیدا می‌کند و وصل می‌شود" : "دفعه قبل: " + last;
+            } else {
+                Sub.Item it = find(selected);
+                a = it != null ? it.name : "";
+                b = it != null ? proto(it.link) : "";
+            }
+            if (!loaded || (mine.isEmpty() && rdx.isEmpty())) b = refreshing ? "در حال دریافت سرورها" : b;
+            if (!TextUtils.isEmpty(Svc.error)) { b = Svc.error; bc = Ui.ERR; }
+        }
+        line1.setText(a);
+        line2.setText(b);
+        line2.setTextColor(bc);
+    }
+
+    void rebuildRows() {
+        rows.clear();
+        rows.add(new Header("انتخاب سرور", pinging ? "در حال تست" : "تست پینگ", new Runnable() { public void run() { pingAll(); } }));
+        rows.add(autoItem);
+        rows.add(new Header("کانفیگ‌های من", "افزودن", new Runnable() { public void run() { addDialog(); } }));
+        if (mine.isEmpty() && loaded) rows.add("هنوز کانفیگی نداری. با «افزودن» لینک یا اشتراک خودت را بگذار");
+        rows.addAll(mine);
+        rows.add(new Header("سرورهای RDX", null, null));
+        if (rdx.isEmpty()) rows.add(refreshing || !loaded ? "در حال دریافت" : "سروری نیامد؛ بروزرسانی را بزن");
+        rows.addAll(rdx);
+        adapter.notifyDataSetChanged();
     }
 
     // ---------- network ----------
 
     void refreshAll(final boolean manual) {
-        if (manual) Toast.makeText(this, "در حال بروزرسانی…", Toast.LENGTH_SHORT).show();
+        if (refreshing) return;
+        refreshing = true;
+        refresh.setEnabled(false);
+        refresh.animate().alpha(0.4f).setDuration(120).start();
+        if (manual) renderState();
         final List<String> subs = psubs();
-        new Thread(new Runnable() {
+        bg.execute(new Runnable() {
             public void run() {
                 String err = null;
                 List<Sub.Item> got = null;
@@ -316,12 +426,16 @@ public class MainActivity extends Activity {
                 }
                 int pfail = 0;
                 for (String u : subs) if (!fetchPersonal(u)) pfail++;
+                final List<Sub.Item> m = loadMine();
                 final String fe = err;
                 final List<Sub.Item> fg = got;
                 final int fpf = pfail;
                 ui.post(new Runnable() {
                     public void run() {
                         if (isFinishing()) return;
+                        refreshing = false;
+                        refresh.setEnabled(true);
+                        refresh.animate().alpha(1f).setDuration(120).start();
                         if (fg != null && !fg.isEmpty()) {
                             rdx.clear();
                             rdx.addAll(fg);
@@ -330,12 +444,14 @@ public class MainActivity extends Activity {
                             Toast.makeText(MainActivity.this, fe, Toast.LENGTH_LONG).show();
                         }
                         if (fpf > 0 && manual) Toast.makeText(MainActivity.this, fpf + " اشتراک شخصی دریافت نشد", Toast.LENGTH_LONG).show();
-                        rebuildMine();
-                        render();
+                        mine.clear();
+                        mine.addAll(m);
+                        loaded = true;
+                        dataChanged();
                     }
                 });
             }
-        }).start();
+        });
     }
 
     /** Download one personal subscription into the cache (background thread). */
@@ -373,25 +489,27 @@ public class MainActivity extends Activity {
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(px(20), px(8), px(20), 0);
         TextView help = new TextView(this);
-        help.setText("یک یا چند لینک (هر کدام در یک خط) یا لینک اشتراک https را اینجا بگذار.");
-        help.setTextColor(MUTED);
+        help.setText("یک یا چند لینک، هر کدام در یک خط، یا لینک اشتراک https");
+        help.setTextColor(Ui.TEXT2);
         help.setTextSize(13);
         box.addView(help);
         final EditText e = new EditText(this);
-        e.setHint("vless://  vmess://  trojan://  ss://  https://");
-        e.setTextColor(TXT);
-        e.setHintTextColor(MUTED);
+        e.setHint("vless  vmess  trojan  ss  ssh  IKEv2  https");
+        e.setTextColor(Ui.TEXT);
+        e.setHintTextColor(Ui.TEXT3);
         e.setTextSize(13);
         e.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         e.setMinLines(3);
         e.setMaxLines(6);
         e.setGravity(Gravity.TOP | Gravity.LEFT);
         e.setTextDirection(View.TEXT_DIRECTION_LTR);
-        e.setBackground(round(CARD, px(10), LINE));
-        e.setPadding(px(10), px(8), px(10), px(8));
+        e.setBackground(round(Ui.SURFACE, px(12), Ui.LINE_STRONG));
+        e.setPadding(px(12), px(8), px(12), px(8));
         String c = clip();
         if (c.contains("://")) e.setText(c);
-        box.addView(e, new LinearLayout.LayoutParams(-1, -2));
+        LinearLayout.LayoutParams el = new LinearLayout.LayoutParams(-1, -2);
+        el.topMargin = px(8);
+        box.addView(e, el);
 
         final AlertDialog d = new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
                 .setTitle("افزودن کانفیگ شخصی")
@@ -402,6 +520,7 @@ public class MainActivity extends Activity {
                 .create();
         d.setOnShowListener(new DialogInterface.OnShowListener() {
             public void onShow(DialogInterface di) {
+                tintButtons(d);
                 d.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(new View.OnClickListener() {
                     public void onClick(View v) {
                         String t = clip();
@@ -435,7 +554,7 @@ public class MainActivity extends Activity {
             else rest.append(tok).append('\n');
         }
         int tried = 0;
-        for (String l : rest.toString().split("\n")) if (Sub.v2ray(l.trim())) tried++;
+        for (String l : rest.toString().split("\n")) if (Sub.supported(l.trim())) tried++;
         List<Sub.Item> got = Sub.parse(rest.toString(), true);
         if (tried == 0) tried = got.size(); // base64 blob of links
         Set<String> have = new HashSet<String>();
@@ -466,52 +585,69 @@ public class MainActivity extends Activity {
         if (added == 0 && fresh.isEmpty()) {
             String why;
             if (dup > 0 || !urls.isEmpty()) why = "این مورد قبلاً اضافه شده";
-            else if (tried == 0) why = "لینکی پیدا نشد؛ فقط vless / vmess / trojan / ss یا لینک اشتراک";
-            else why = "این نوع کانفیگ در نسخه سبک پشتیبانی نمی‌شود";
+            else if (tried == 0) why = "لینکی پیدا نشد؛ vless، vmess، trojan، ss، ssh، IKEv2 یا لینک اشتراک";
+            else why = "این نوع کانفیگ در این برنامه پشتیبانی نمی‌شود";
             Toast.makeText(this, why, Toast.LENGTH_LONG).show();
             return false;
         }
-        rebuildMine();
+        mine.addAll(newItems(got, have, firstNew));
         if (firstNew != null) {
             selected = firstNew;
             sp.edit().putString("sel", selected).apply();
         }
         StringBuilder msg = new StringBuilder();
         if (added > 0) msg.append(added).append(" کانفیگ اضافه شد");
-        if (!fresh.isEmpty()) msg.append(msg.length() > 0 ? " · " : "").append("اشتراک در حال دریافت…");
+        if (!fresh.isEmpty()) msg.append(msg.length() > 0 ? " · " : "").append("اشتراک در حال دریافت");
         if (bad > 0) msg.append(" · ").append(bad).append(" مورد پشتیبانی نشد");
         if (dup > 0) msg.append(" · ").append(dup).append(" تکراری");
         Toast.makeText(this, msg.toString(), Toast.LENGTH_LONG).show();
-        render();
+        dataChanged();
+        rebuildMine(); // exact order and names from prefs, in the background
         return true;
     }
 
+    /** Items just added, so the list shows them at once (rebuildMine replaces them moments later). */
+    List<Sub.Item> newItems(List<Sub.Item> got, Set<String> have, String firstNew) {
+        List<Sub.Item> out = new ArrayList<Sub.Item>();
+        if (firstNew == null) return out;
+        Set<String> old = new HashSet<String>();
+        for (Sub.Item i : mine) old.add(i.link);
+        for (Sub.Item i : got) if (!old.contains(i.link) && have.contains(i.link)) { out.add(i); old.add(i.link); }
+        return out;
+    }
+
     void fetchNewSubs(final List<String> urls) {
-        new Thread(new Runnable() {
+        bg.execute(new Runnable() {
             public void run() {
                 int ok = 0, fail = 0;
                 for (String u : urls) if (fetchPersonal(u)) ok++; else fail++;
                 final int fo = ok, ff = fail;
+                final List<Sub.Item> m = loadMine();
                 ui.post(new Runnable() {
                     public void run() {
                         if (isFinishing()) return;
-                        rebuildMine();
-                        render();
+                        mine.clear();
+                        mine.addAll(m);
+                        dataChanged();
                         Toast.makeText(MainActivity.this, ff == 0 ? "اشتراک اضافه شد"
-                                : (fo > 0 ? "بعضی اشتراک‌ها دریافت نشدند" : "اشتراک دریافت نشد؛ لینک یا اینترنت را چک کن. با «بروزرسانی» دوباره امتحان می‌شود."),
+                                : (fo > 0 ? "بعضی اشتراک‌ها دریافت نشدند" : "اشتراک دریافت نشد؛ لینک یا اینترنت را چک کن. با بروزرسانی دوباره امتحان می‌شود"),
                                 Toast.LENGTH_LONG).show();
                     }
                 });
             }
-        }).start();
+        });
     }
 
     static String proto(String link) {
+        if (Sub.kind(link) == Sub.IKE) return "IKEv2";
         int i = link.indexOf("://");
         String p = i > 0 ? link.substring(0, i).toLowerCase() : "";
         if (p.equals("ss")) return "Shadowsocks";
-        if (p.equals("hysteria2") || p.equals("hy2")) return "Hysteria2";
-        return p.isEmpty() ? "لینک" : (Character.toUpperCase(p.charAt(0)) + p.substring(1)).replace("Vless", "VLESS").replace("Vmess", "VMess");
+        if (p.equals("ssh")) return "SSH";
+        if (p.equals("vless")) return "VLESS";
+        if (p.equals("vmess")) return "VMess";
+        if (p.equals("trojan")) return "Trojan";
+        return p.isEmpty() ? "لینک" : p;
     }
 
     void itemMenu(final Sub.Item it) {
@@ -539,13 +675,13 @@ public class MainActivity extends Activity {
     void rename(final Sub.Item it) {
         final EditText e = new EditText(this);
         e.setText(it.name);
-        e.setTextColor(TXT);
+        e.setTextColor(Ui.TEXT);
         e.setSingleLine(true);
         e.setSelectAllOnFocus(true);
         FrameLayout f = new FrameLayout(this);
         f.setPadding(px(20), px(8), px(20), 0);
         f.addView(e);
-        new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+        accent(new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
                 .setTitle("تغییر نام")
                 .setView(f)
                 .setPositiveButton("ذخیره", new DialogInterface.OnClickListener() {
@@ -556,16 +692,16 @@ public class MainActivity extends Activity {
                             if (n.isEmpty()) nm.remove(it.link); else nm.put(it.link, n);
                         } catch (Exception ignored) { }
                         sp.edit().putString("names", nm.toString()).apply();
+                        if (!n.isEmpty()) { it.name = n; dataChanged(); }
                         rebuildMine();
-                        render();
                     }
                 })
-                .setNegativeButton("لغو", null).show();
+                .setNegativeButton("لغو", null).create()).show();
     }
 
     void confirmDelete(final Sub.Item it) {
         final boolean fromSub = it.src != null;
-        new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+        accent(new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
                 .setMessage(fromSub ? "این اشتراک و همه کانفیگ‌هایش حذف شود؟" : "این کانفیگ حذف شود؟\n" + it.name)
                 .setPositiveButton("حذف", new DialogInterface.OnClickListener() {
                     public void onClick(DialogInterface d, int w) {
@@ -577,78 +713,188 @@ public class MainActivity extends Activity {
                                 c.remove(it.src);
                                 sp.edit().putString("psubs", new JSONArray(keep).toString()).putString("psubc", c.toString()).apply();
                             }
+                            List<Sub.Item> keep = new ArrayList<Sub.Item>();
+                            for (Sub.Item i : mine) if (!it.src.equals(i.src)) keep.add(i);
+                            mine.clear();
+                            mine.addAll(keep);
                         } else {
                             StringBuilder sb = new StringBuilder();
                             for (Sub.Item i : mine) if (i.src == null && !i.link.equals(it.link)) sb.append(i.link).append('\n');
                             JSONObject nm = jobj("names");
                             nm.remove(it.link);
                             sp.edit().putString("manual", sb.toString().trim()).putString("names", nm.toString()).apply();
+                            mine.remove(it);
                         }
-                        rebuildMine();
-                        render();
+                        dataChanged();
                     }
                 })
-                .setNegativeButton("لغو", null).show();
+                .setNegativeButton("لغو", null).create()).show();
     }
 
     // ---------- ping / connect ----------
 
+    /** Real delay test through each Xray/SSH server, 4 at a time. IKEv2 runs in Android's own client and is not tested. */
     void pingAll() {
-        final List<Sub.Item> snap = new ArrayList<Sub.Item>(mine);
-        snap.addAll(rdx);
+        if (pinging) return;
+        final List<Sub.Item> snap = new ArrayList<Sub.Item>();
+        for (Sub.Item i : mine) if (i.kind != Sub.IKE) snap.add(i);
+        for (Sub.Item i : rdx) if (i.kind != Sub.IKE) snap.add(i);
         if (snap.isEmpty()) return;
-        for (Sub.Item i : snap) i.ping = 0;
-        adapter.notifyDataSetChanged();
-        for (int k = 0; k < 4; k++) {
-            final int start = k;
-            new Thread(new Runnable() {
+        pinging = true;
+        for (Sub.Item i : snap) Sub.DELAYS.put(i.link, 0);
+        rebuildRows();
+        final int[] left = {snap.size()};
+        for (final Sub.Item i : snap) {
+            Sub.TEST.execute(new Runnable() {
                 public void run() {
-                    for (int j = start; j < snap.size(); j += 4) {
-                        Sub.Item i = snap.get(j);
-                        i.ping = Sub.ping(i.link);
-                        ui.post(new Runnable() { public void run() { adapter.notifyDataSetChanged(); } });
-                    }
+                    Sub.delay(i.link, 5000);
+                    ui.post(new Runnable() {
+                        public void run() {
+                            if (--left[0] == 0) { pinging = false; rebuildRows(); }
+                            else listSoon();
+                        }
+                    });
                 }
-            }).start();
+            });
         }
     }
 
     void toggle() {
         if (Svc.state != Svc.IDLE) {
-            startService(new Intent(this, Svc.class).setAction("stop"));
+            Svc.requestStop(this);
             return;
         }
-        if (find(selected) == null) {
-            Sub.Item first = !mine.isEmpty() ? mine.get(0) : (!rdx.isEmpty() ? rdx.get(0) : null);
-            if (first == null) { Toast.makeText(this, "سروری نیست؛ بروزرسانی را بزن", Toast.LENGTH_SHORT).show(); return; }
-            selected = first.link;
+        Sub.Item it = find(selected);
+        if (it == null || (it != autoItem && it.kind == Sub.IKE && !ikeOk)) it = autoItem;
+        if (it == autoItem && autoLinks().isEmpty()) {
+            Toast.makeText(this, loaded ? "سروری نیست؛ بروزرسانی را بزن" : "سرورها هنوز آماده نیستند", Toast.LENGTH_SHORT).show();
+            return;
         }
+        if (it.kind == Sub.IKE) { startIke(it); return; }
         Intent prep;
         try { prep = VpnService.prepare(this); } catch (Exception e) { prep = null; }
         if (prep != null) {
-            try { startActivityForResult(prep, 7); }
+            try { startActivityForResult(prep, REQ_VPN); }
             catch (Exception e) { Toast.makeText(this, "این گوشی اجازه VPN نمی‌دهد", Toast.LENGTH_LONG).show(); }
-        } else onActivityResult(7, RESULT_OK, null);
+        } else start();
+    }
+
+    List<Sub.Item> autoLinks() {
+        List<Sub.Item> out = new ArrayList<Sub.Item>();
+        for (Sub.Item i : mine) if (i.kind != Sub.IKE) out.add(i);
+        for (Sub.Item i : rdx) if (i.kind != Sub.IKE) out.add(i);
+        return out;
+    }
+
+    /** Start (or switch to) the selected Xray/SSH server, or auto mode. The UI flips to "connecting" at once. */
+    void start() {
+        Sub.Item it = find(selected);
+        if (it == null) it = autoItem;
+        Intent i = new Intent(this, Svc.class);
+        if (it == autoItem) {
+            List<Sub.Item> c = autoLinks();
+            if (c.isEmpty()) return;
+            String[] links = new String[c.size()], names = new String[c.size()];
+            for (int k = 0; k < c.size(); k++) { links[k] = c.get(k).link; names[k] = c.get(k).name; }
+            i.setAction("auto").putExtra("links", links).putExtra("names", names);
+        } else {
+            i.putExtra("link", it.link).putExtra("name", it.name);
+        }
+        Svc.request(this, i);
+    }
+
+    void startIke(final Sub.Item it) {
+        if (!ikeOk) {
+            Toast.makeText(this, "IKEv2 فقط روی اندروید ۱۱ و بالاتر کار می‌کند", Toast.LENGTH_LONG).show();
+            return;
+        }
+        IkeLink.Profile p = IkeLink.parse(it.link);
+        if (p == null) { Toast.makeText(this, "این کانفیگ IKEv2 خوانده نشد", Toast.LENGTH_LONG).show(); return; }
+        Intent consent;
+        try {
+            consent = Ike.provision(this, p);
+        } catch (SecurityException e) {
+            Toast.makeText(this, "یک VPN همیشه‌روشن دیگر روی گوشی فعال است؛ اول آن را خاموش کن", Toast.LENGTH_LONG).show();
+            return;
+        } catch (Exception e) {
+            Toast.makeText(this, "اندروید این پروفایل IKEv2 را نپذیرفت", Toast.LENGTH_LONG).show();
+            return;
+        }
+        if (consent != null) {
+            pendingIke = it;
+            try { startActivityForResult(consent, REQ_IKE); }
+            catch (Exception e) { Toast.makeText(this, "این گوشی اجازه VPN نمی‌دهد", Toast.LENGTH_LONG).show(); }
+            return;
+        }
+        Svc.requestIke(this, it.link, it.name);
+        ui.postDelayed(ikeWatch, 2000);
     }
 
     @Override
     protected void onActivityResult(int req, int res, Intent data) {
-        if (req != 7) return;
+        if (req != REQ_VPN && req != REQ_IKE) return;
         if (res != RESULT_OK) {
             Toast.makeText(this, "اجازه VPN داده نشد", Toast.LENGTH_SHORT).show();
             return;
         }
-        Intent i = new Intent(this, Svc.class).putExtra("link", selected);
-        if (Build.VERSION.SDK_INT >= 26) startForegroundService(i);
-        else startService(i);
+        if (req == REQ_IKE) {
+            if (pendingIke != null) {
+                Svc.requestIke(this, pendingIke.link, pendingIke.name);
+                ui.postDelayed(ikeWatch, 2000);
+            }
+            pendingIke = null;
+        } else start();
+    }
+
+    /** IKEv2 lives in the system, not in this app: notice when it is turned off from settings. */
+    final Runnable ikeWatch = new Runnable() {
+        public void run() {
+            if (!Svc.ike || isFinishing()) return;
+            resyncIke();
+            ui.postDelayed(this, 2500);
+        }
+    };
+
+    void resyncIke() {
+        if (!ikeOk) return;
+        int st = Ike.state(this);
+        if (Svc.ike && Svc.state == Svc.CONNECTED && (st == Ike.DOWN || st == Ike.FAILED)) {
+            Svc.ike = false;
+            Svc.set(Svc.IDLE, "");
+        } else if (!Svc.ike && Svc.state == Svc.IDLE && Build.VERSION.SDK_INT >= 33 && st == Ike.UP) {
+            // app reopened while the system IKEv2 session is still up
+            Svc.ike = true;
+            Svc.link = sp.getString("ikelink", "");
+            Svc.state = Svc.CONNECTED;
+            ui.postDelayed(ikeWatch, 2500);
+        }
+        if (Svc.ike) { ui.removeCallbacks(ikeWatch); ui.postDelayed(ikeWatch, 2500); }
     }
 
     void select(Sub.Item it) {
+        if (it != autoItem && it.kind == Sub.IKE && !ikeOk) {
+            Toast.makeText(this, "IKEv2 فقط روی اندروید ۱۱ و بالاتر کار می‌کند", Toast.LENGTH_LONG).show();
+            return;
+        }
         boolean changed = !it.link.equals(selected);
         selected = it.link;
         sp.edit().putString("sel", selected).apply();
-        render();
-        if (changed && Svc.state == Svc.CONNECTED) onActivityResult(7, RESULT_OK, null);
+        adapter.notifyDataSetChanged();
+        renderState();
+        if (!changed || Svc.state == Svc.IDLE) return;
+        // switching while connected: Xray/SSH to Xray/SSH keeps the tunnel and only restarts the core
+        if (it.kind == Sub.IKE) { Svc.requestStop(this); startIke(it); }
+        else if (!Svc.ike) start();
+        else toggleAfterIke();
+    }
+
+    void toggleAfterIke() {
+        Intent prep;
+        try { prep = VpnService.prepare(this); } catch (Exception e) { prep = null; }
+        if (prep != null) {
+            Svc.requestStop(this);
+            try { startActivityForResult(prep, REQ_VPN); } catch (Exception ignored) { }
+        } else start();
     }
 
     // ---------- list ----------
@@ -660,43 +906,84 @@ public class MainActivity extends Activity {
         public int getViewTypeCount() { return 3; }
         public int getItemViewType(int i) {
             Object o = rows.get(i);
-            return o instanceof String ? 0 : (o instanceof Boolean ? 1 : 2);
+            return o instanceof Header ? 0 : (o instanceof String ? 1 : 2);
         }
         public boolean areAllItemsEnabled() { return false; }
         public boolean isEnabled(int i) { return getItemViewType(i) == 2; }
 
         public View getView(int pos, View v, ViewGroup parent) {
             Object o = rows.get(pos);
+            if (o instanceof Header) return header((Header) o, v);
             if (o instanceof String) {
                 TextView h = v != null ? (TextView) v : new TextView(MainActivity.this);
                 h.setText((String) o);
-                h.setTextColor(LAV);
-                h.setTextSize(14);
-                h.setTypeface(Typeface.DEFAULT_BOLD);
-                h.setPadding(px(4), px(14), px(4), px(6));
-                return h;
-            }
-            if (o instanceof Boolean) {
-                TextView h = v != null ? (TextView) v : new TextView(MainActivity.this);
-                h.setText((Boolean) o ? "هنوز کانفیگی اضافه نکردی. با «افزودن کانفیگ شخصی» لینک یا اشتراک خودت را بگذار."
-                        : "در حال دریافت…");
-                h.setTextColor(MUTED);
+                h.setTextColor(Ui.TEXT3);
                 h.setTextSize(13);
-                h.setBackground(round(0x00000000, px(14), LINE));
-                h.setPadding(px(14), px(12), px(14), px(12));
+                h.setPadding(px(4), px(8), px(4), px(8));
                 return h;
             }
+            return item((Sub.Item) o, v);
+        }
+
+        View header(final Header hd, View v) {
             LinearLayout row;
-            TextView name, sub, ping, more;
+            TextView t, act;
             if (v != null) {
                 row = (LinearLayout) v;
-                TextView[] t = (TextView[]) row.getTag();
-                name = t[0]; sub = t[1]; ping = t[2]; more = t[3];
+                TextView[] k = (TextView[]) row.getTag();
+                t = k[0]; act = k[1];
             } else {
                 row = new LinearLayout(MainActivity.this);
                 row.setGravity(Gravity.CENTER_VERTICAL);
-                row.setPadding(px(14), px(15), px(14), px(15));
-                row.setMinimumHeight(px(52));
+                row.setPadding(px(4), px(12), 0, px(2));
+                t = new TextView(MainActivity.this);
+                t.setTextColor(Ui.TEXT2);
+                t.setTextSize(13);
+                row.addView(t, new LinearLayout.LayoutParams(0, -2, 1));
+                act = new TextView(MainActivity.this);
+                act.setTextColor(Ui.ACCENT);
+                act.setTextSize(14);
+                act.setTypeface(Ui.MEDIUM);
+                act.setGravity(Gravity.CENTER);
+                act.setPadding(px(12), 0, px(12), 0);
+                act.setMinWidth(px(48));
+                act.setBackground(borderless());
+                row.addView(act, new LinearLayout.LayoutParams(-2, px(40)));
+                row.setTag(new TextView[]{t, act});
+            }
+            t.setText(hd.title);
+            if (hd.action == null) {
+                act.setVisibility(View.INVISIBLE);
+                act.setOnClickListener(null);
+            } else {
+                act.setVisibility(View.VISIBLE);
+                act.setText(hd.action);
+                act.setEnabled(!pinging || !"در حال تست".equals(hd.action));
+                act.setTextColor(act.isEnabled() ? Ui.ACCENT : Ui.TEXT3);
+                act.setOnClickListener(new View.OnClickListener() { public void onClick(View x) { hd.run.run(); } });
+            }
+            return row;
+        }
+
+        View item(final Sub.Item it, View v) {
+            LinearLayout row;
+            View dot;
+            TextView name, sub, ping, more;
+            Drawable[] bgs;
+            if (v != null) {
+                row = (LinearLayout) v;
+                Object[] t = (Object[]) row.getTag();
+                dot = (View) t[0]; name = (TextView) t[1]; sub = (TextView) t[2]; ping = (TextView) t[3]; more = (TextView) t[4];
+                bgs = (Drawable[]) t[5];
+            } else {
+                row = new LinearLayout(MainActivity.this);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setPadding(px(14), px(12), px(14), px(12));
+                row.setMinimumHeight(px(60));
+                dot = new View(MainActivity.this);
+                LinearLayout.LayoutParams dl = new LinearLayout.LayoutParams(px(18), px(18));
+                dl.setMarginEnd(px(12));
+                row.addView(dot, dl);
                 LinearLayout col = new LinearLayout(MainActivity.this);
                 col.setOrientation(LinearLayout.VERTICAL);
                 name = new TextView(MainActivity.this);
@@ -707,61 +994,65 @@ public class MainActivity extends Activity {
                 col.addView(name);
                 sub = new TextView(MainActivity.this);
                 sub.setTextSize(12);
-                sub.setTextColor(MUTED);
+                sub.setTextColor(Ui.TEXT2);
                 sub.setSingleLine(true);
                 sub.setEllipsize(TextUtils.TruncateAt.END);
                 col.addView(sub);
                 row.addView(col, new LinearLayout.LayoutParams(0, -2, 1));
                 ping = new TextView(MainActivity.this);
                 ping.setTextSize(13);
-                ping.setPadding(px(10), 0, 0, 0);
+                ping.setTextDirection(View.TEXT_DIRECTION_LTR);
+                if (Build.VERSION.SDK_INT >= 21) ping.setFontFeatureSettings("tnum");
+                ping.setPadding(px(8), 0, 0, 0);
                 row.addView(ping);
                 more = new TextView(MainActivity.this);
-                more.setText("\u22EE"); // vertical ellipsis glyph, not an emoji
+                more.setText("\u22EE"); // vertical ellipsis glyph
                 more.setTextSize(20);
-                more.setTextColor(MUTED);
+                more.setTextColor(Ui.TEXT2);
                 more.setGravity(Gravity.CENTER);
                 more.setFocusable(false);
                 more.setContentDescription("گزینه‌ها");
-                row.addView(more, new LinearLayout.LayoutParams(px(36), px(40)));
-                row.setTag(new TextView[]{name, sub, ping, more});
+                more.setBackground(borderless());
+                row.addView(more, new LinearLayout.LayoutParams(px(40), px(44)));
+                bgs = new Drawable[]{rowBg(false), rowBg(true), radio(false), radio(true)};
+                row.setTag(new Object[]{dot, name, sub, ping, more, bgs});
             }
-            final Sub.Item it = (Sub.Item) o;
             boolean sel = it.link.equals(selected);
-            // 3dp inset top/bottom gives the gap between cards without a divider
-            row.setBackground(new InsetDrawable(round(sel ? CARD_SEL : CARD, px(14), sel ? ROSE : 0), 0, px(3), 0, px(3)));
+            boolean off = it.kind == Sub.IKE && !ikeOk;
+            row.setBackground(sel ? bgs[1] : bgs[0]);
+            dot.setBackground(sel ? bgs[3] : bgs[2]);
             name.setText(it.name);
-            name.setTextColor(sel ? ROSE : TXT);
-            if (it.src != null) {
-                sub.setVisibility(View.VISIBLE);
-                sub.setText("از اشتراک: " + host(it.src));
-            } else if (it.manual) {
-                sub.setVisibility(View.VISIBLE);
-                sub.setText(proto(it.link) + " · شخصی");
-            } else sub.setVisibility(View.GONE);
+            name.setTextColor(off ? Ui.TEXT3 : Ui.TEXT);
+            name.setTypeface(sel ? Ui.MEDIUM : android.graphics.Typeface.DEFAULT);
+            String s;
+            if (it == autoItem) {
+                if (Svc.state == Svc.CONNECTED && Svc.auto && !Svc.ike) s = "الان: " + nameOf(Svc.link);
+                else {
+                    String last = nameOf(sp.getString("lastok", ""));
+                    s = last.isEmpty() ? "سریع‌ترین سرور، خودکار" : "دفعه قبل: " + last;
+                }
+            } else if (off) s = "IKEv2 · فقط اندروید ۱۱ و بالاتر";
+            else if (it.src != null) s = proto(it.link) + " · از اشتراک " + host(it.src);
+            else if (it.manual) s = proto(it.link) + " · شخصی";
+            else s = proto(it.link);
+            sub.setText(s);
+            Integer d = it == autoItem || it.kind == Sub.IKE ? null : Sub.DELAYS.get(it.link);
+            if (d == null) ping.setText("");
+            else if (d == 0) ping.setText("…");
+            else if (d < 0) ping.setText("ناموفق");
+            else ping.setText(d + " ms");
+            ping.setTextColor(d != null && d < 0 ? Ui.ERR : Ui.TEXT2);
             if (it.manual) {
                 more.setVisibility(View.VISIBLE);
-                more.setOnClickListener(new View.OnClickListener() {
-                    public void onClick(View x) { itemMenu(it); }
-                });
+                more.setOnClickListener(new View.OnClickListener() { public void onClick(View x) { itemMenu(it); } });
+                row.setOnLongClickListener(new View.OnLongClickListener() { public boolean onLongClick(View x) { itemMenu(it); return true; } });
             } else {
                 more.setVisibility(View.GONE);
                 more.setOnClickListener(null);
-            }
-            if (it.ping == -2) ping.setText("");
-            else if (it.ping == 0) ping.setText("…");
-            else if (it.ping < 0) ping.setText("✕");
-            else ping.setText(it.ping + "ms");
-            ping.setTextColor(it.ping == -1 ? ERR : MUTED);
-            row.setOnClickListener(new View.OnClickListener() { public void onClick(View x) { select(it); } });
-            if (it.manual) {
-                row.setOnLongClickListener(new View.OnLongClickListener() {
-                    public boolean onLongClick(View x) { itemMenu(it); return true; }
-                });
-            } else {
                 row.setOnLongClickListener(null);
                 row.setLongClickable(false);
             }
+            row.setOnClickListener(new View.OnClickListener() { public void onClick(View x) { select(it); } });
             return row;
         }
     }

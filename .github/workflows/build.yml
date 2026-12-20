@@ -115,6 +115,10 @@ jobs:
               grep -q "$n" /tmp/c.dex && echo "jni $n: ok" || { echo "jni $n: MISSING in dex"; fail=1; }
             done
             grep -q "hev/htproxy/TProxyService" /tmp/c.dex && echo "jni class: ok" || { echo "jni class: MISSING"; fail=1; }
+            unzip -p $f lib/$abi/libxray.so > /tmp/x.so
+            for n in start check stop delay; do
+              strings /tmp/x.so | grep -qx "Java_com_rdx_lite_Core_$n" && echo "xray jni $n: ok" || { echo "xray jni $n: MISSING"; fail=1; }
+            done
           done
           exit $fail
 

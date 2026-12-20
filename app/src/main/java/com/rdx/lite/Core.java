@@ -6,4 +6,6 @@ public final class Core {
     public static native String start(String link, int socksPort);
     public static native String check(String link);
     public static native void stop();
+    /** Real delay through the link (own throwaway instance), ms or -1. */
+    public static native int delay(String link, int timeoutMs);
 }
