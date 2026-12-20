@@ -2,7 +2,8 @@
 // PixelHome.kt, ui/format/Format.kt, domain/model/ConnectionState.kt): the default "Portal"
 // home with its wall of light, morphing door, flow meter and config ticket.
 // Removed for Lite: logs button and secret taps, fault banner, connection info pill, local
-// proxy, subscription strip, vault lock, onboarding tour, motion budget.
+// proxy, subscription strip, vault lock, onboarding tour, motion budget. The info pill came
+// back in 1.3.1 as LocationCard (collapsed form only).
 // Original: ZedSecure, Copyright (C) 2026 CluvexStudio, AGPL-3.0 (see LICENSE, COPYRIGHT).
 package com.rdx.lite.ui.home
 
@@ -42,6 +43,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -163,6 +165,8 @@ internal fun PortalHome(
     onToggleConnection: () -> Unit,
     onBrowseConfigs: () -> Unit,
     modifier: Modifier = Modifier,
+    /** Location/ping card above the traffic cards (RDX VPN's info pill); null hides it. */
+    location: HomeLocation? = null,
 ) {
     val cs = MaterialTheme.colorScheme
     val live = state == ConnectionState.Connected
@@ -227,6 +231,14 @@ internal fun PortalHome(
                         }
                     }
                 }
+                if (location != null) {
+                    LocationCard(
+                        info = location,
+                        onClick = onBrowseConfigs,
+                        modifier = Modifier.padding(horizontal = 20.dp),
+                    )
+                    Spacer(Modifier.height(8.dp))
+                }
                 if (showTraffic) {
                     FlowMeter(
                         live = live,
@@ -280,8 +292,15 @@ internal fun PortalTopBar(
     ) {
         StatusPill(state, animate)
         Spacer(Modifier.weight(1f))
+        // RDX VPN's own header ("RDX VPN™") with a small "Lite" after it
         Text(
-            text = stringResource(R.string.app_name),
+            text = androidx.compose.ui.text.buildAnnotatedString {
+                append("\u2066RDX VPN\u2122 ")
+                pushStyle(androidx.compose.ui.text.SpanStyle(fontSize = MaterialTheme.typography.labelSmall.fontSize, color = cs.onSurfaceVariant))
+                append("Lite")
+                pop()
+                append("\u2069")
+            },
             style = MaterialTheme.typography.titleMediumEmphasized,
             color = cs.onSurface,
             maxLines = 1,
@@ -812,12 +831,25 @@ private fun PortalDoor(
                     softWrap = false,
                 )
             } else {
-                Icon(
-                    painterResource(R.drawable.ic_stat),
-                    contentDescription = null,
-                    tint = ink,
-                    modifier = Modifier.size(doorSize * 0.36f),
-                )
+                // RDX VPN's glyph with a tiny "Lite" at its bottom-left
+                Box(Modifier.size(doorSize * 0.36f)) {
+                    Icon(
+                        painterResource(R.drawable.ic_rdx_glyph),
+                        contentDescription = null,
+                        tint = ink,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                    Text(
+                        text = "Lite",
+                        color = ink,
+                        fontSize = with(density) { (doorSize * 0.055f).toSp() },
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.align(androidx.compose.ui.AbsoluteAlignment.BottomLeft)
+                            .offset(y = doorSize * 0.06f),
+                    )
+                }
             }
         }
     }

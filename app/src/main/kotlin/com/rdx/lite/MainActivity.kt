@@ -39,9 +39,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import com.rdx.lite.data.ProfileCountry
 import com.rdx.lite.data.RemoteLayout
 import com.rdx.lite.data.VpnProfile
 import com.rdx.lite.ui.home.ConnectionState
+import com.rdx.lite.ui.home.HomeLocation
 import com.rdx.lite.ui.home.PortalHome
 import com.rdx.lite.ui.servers.AddDialog
 import com.rdx.lite.ui.servers.DeleteDialog
@@ -50,9 +52,13 @@ import com.rdx.lite.ui.servers.RenameDialog
 import com.rdx.lite.ui.servers.ServersActions
 import com.rdx.lite.ui.servers.ServersScreen
 import com.rdx.lite.ui.servers.ServersUi
+import com.rdx.lite.ui.servers.countryName
+import com.rdx.lite.ui.servers.singleName
 import com.rdx.lite.ui.theme.ZedSecureTheme
 import hev.htproxy.TProxyService
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.ExecutorService
@@ -60,7 +66,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.ThreadPoolExecutor
 
 /**
- * ریحانه VPN main screen (v1.3.0): RDX VPN's own Compose UI (Portal home + servers page),
+ * RDX VPN Lite main screen (v1.3.0; renamed back from «ریحانه VPN» in 1.3.1): RDX VPN's own Compose UI (Portal home + servers page),
  * driven by the same logic as v1.2.0 (auto best server, personal configs and subscriptions,
  * IKEv2 on Android 11+, saved keys sel/v12/manual/psubs/psubc/names/sub/lastok/ikelink).
  */
@@ -221,6 +227,24 @@ class MainActivity : ComponentActivity() {
                 lastAt = now
             }
         }
+        // Fresh ping + exit location of the live connection, through our own core
+        // (this app is outside its own tunnel) or direct for Android's IKEv2.
+        LaunchedEffect(state, Svc.link) {
+            liveExit = null
+            if (state != ConnectionState.Connected) return@LaunchedEffect
+            val link = Svc.link
+            val port = if (Svc.ike) 0 else Svc.PORT
+            var first = true
+            while (true) {
+                val e = withContext(Dispatchers.IO) { Ping.exit(port, first) }
+                val prev = liveExit
+                if (!first && prev != null) { e.ip = prev.ip; e.city = prev.city; e.cc = prev.cc }
+                liveExit = e
+                if (e.ms > 0) { Sub.DELAYS[link] = e.ms; Ping.APPROX.remove(link) }
+                first = false
+                delay(30_000)
+            }
+        }
         val (name, detail) = ticket()
         val note = when {
             s == Svc.CONNECTING -> Svc.phase.ifEmpty { null }
@@ -243,6 +267,49 @@ class MainActivity : ComponentActivity() {
             contentPadding = pad,
             onToggleConnection = { toggle() },
             onBrowseConfigs = { tab = 1 },
+            location = homeLocation(s),
+        )
+    }
+
+    /** The home card: the live exit when connected, otherwise the selected server (or the auto pick once known). */
+    private fun homeLocation(s: Int): HomeLocation? {
+        val link = when {
+            s == Svc.CONNECTED -> Svc.link
+            selected == AUTO -> (sp.getString("lastok", "") ?: "").ifEmpty {
+                // before the first connect: the server auto would pick from the last ping test
+                autoLinks().mapNotNull { x -> Sub.DELAYS[x.link]?.takeIf { it > 0 && Ping.APPROX[x.link] != true }?.let { x.link to it } }
+                    .minByOrNull { it.second }?.first.orEmpty()
+            }
+            else -> selected
+        }
+        val item = find(link)
+        val p = item?.let { profileOf(it) }
+        val code = p?.let { ProfileCountry.of(it) }
+        val host = p?.address.orEmpty()
+        if (s == Svc.CONNECTED) {
+            val e = liveExit
+            val cc = e?.cc?.takeIf { it.length == 2 } ?: code
+            val country = cc?.let { countryName(it) }.orEmpty()
+            val city = e?.city.orEmpty()
+            val title = when {
+                city.isNotBlank() && country.isNotBlank() -> "$city، $country"
+                country.isNotBlank() -> country
+                else -> p?.let { singleName(it, layout) } ?: "وصل"
+            }
+            return HomeLocation(
+                countryCode = cc,
+                title = title,
+                address = e?.ip?.takeIf { it.isNotBlank() } ?: host,
+                ping = when { e == null -> 0; e.ms > 0 -> e.ms; else -> -1 },
+            )
+        }
+        if (p == null) return null
+        return HomeLocation(
+            countryCode = code,
+            title = code?.let { countryName(it) } ?: singleName(p, layout),
+            address = host,
+            ping = p.lastPingMs,
+            approx = p.pingApprox,
         )
     }
 
@@ -338,6 +405,9 @@ class MainActivity : ComponentActivity() {
         if (TProxyService.TProxyIsRunning()) TProxyService.TProxyGetStats() ?: LongArray(4) else LongArray(4)
     }.getOrDefault(LongArray(4)).let { if (it.size >= 4) it else LongArray(4) }
 
+    private val ikeHosts = HashMap<String, String>()
+    private var liveExit by mutableStateOf<Ping.Exit?>(null)
+
     /** One list row as RDX VPN's profile model. */
     private fun profileOf(i: Sub.Item): VpnProfile {
         val hp = runCatching { Sub.hostPort(i.link) }.getOrNull()
@@ -349,15 +419,17 @@ class MainActivity : ComponentActivity() {
             i.manual -> "$p · شخصی"
             else -> p
         }
-        val d = if (i.kind == Sub.IKE) null else Sub.DELAYS[i.link]
+        val d = Sub.DELAYS[i.link]
+        val ikeHost = if (i.kind == Sub.IKE && !i.manual) ikeHosts.getOrPut(i.link) { IkeLink.parse(i.link)?.server.orEmpty() } else ""
         return VpnProfile(
             id = i.link,
             name = i.name,
             protocol = p,
             transportLabel = label,
-            address = if (i.manual || i.kind == Sub.IKE) "" else hp?.getOrNull(0).orEmpty(),
+            address = if (i.manual) "" else if (i.kind == Sub.IKE) ikeHost else hp?.getOrNull(0).orEmpty(),
             port = if (i.manual || i.kind == Sub.IKE) 0 else hp?.getOrNull(1)?.toIntOrNull() ?: 0,
             lastPingMs = d,
+            pingApprox = (d ?: 0) > 0 && Ping.APPROX[i.link] == true,
             isCustom = i.manual,
             disabled = off,
         )
@@ -657,17 +729,17 @@ class MainActivity : ComponentActivity() {
 
     // ---------- ping / connect ----------
 
-    /** Real delay test through each Xray/SSH server, 4 at a time. IKEv2 runs in Android's own client and is not tested. */
+    /** RDX VPN's ping for every row (Ping.measure): real delay for Xray, TCP for SSH, IKE_SA_INIT for IKEv2. 4 at a time. */
     private fun pingAll() {
         if (pingLeft > 0) return
-        val snap = autoLinks()
+        val snap = mine + rdx
         if (snap.isEmpty()) return
         pingLeft = snap.size
-        for (i in snap) Sub.DELAYS[i.link] = 0
+        for (i in snap) { Sub.DELAYS[i.link] = 0; Ping.APPROX.remove(i.link) }
         bump()
         for (i in snap) {
             Sub.TEST.execute {
-                Sub.delay(i.link, 5000)
+                Ping.measure(i.link)
                 ui.post {
                     if (pingLeft > 0) pingLeft--
                     if (pingLeft == 0) bump() else listSoon()

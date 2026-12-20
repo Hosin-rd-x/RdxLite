@@ -97,23 +97,46 @@ public class SelfTest extends Activity {
             ok = false;
             r.append(" groups=FAIL ").append(t);
         }
-        Log.i("RDXSELFTEST", (ok ? "PASS " : "FAIL ") + r);
-
-        // informational: real delay through the live subscription from the emulator (names only)
+        // 1.3.1 ping probes, no network needed for the verdict: a dead host gives an explicit -1 in time
+        try {
+            long t0 = System.currentTimeMillis();
+            int ike = Ping.ike("192.0.2.1", 500, 1000);
+            long el = System.currentTimeMillis() - t0;
+            int tcp = Ping.tcp("192.0.2.1", 22, 800);
+            byte[] pkt = Ping.saInit(new byte[8], new java.security.SecureRandom());
+            boolean shape = pkt.length > 300 && pkt[16] == 33 && pkt[17] == 0x20 && pkt[18] == 34
+                    && ((pkt[24] & 0xff) << 24 | (pkt[25] & 0xff) << 16 | (pkt[26] & 0xff) << 8 | (pkt[27] & 0xff)) == pkt.length;
+            if (ike == -1 && el < 3500 && tcp == -1 && shape) r.append(" pingprobe=ok");
+            else { ok = false; r.append(" pingprobe=FAIL ike=").append(ike).append(" t=").append(el).append(" tcp=").append(tcp).append(" shape=").append(shape); }
+        } catch (Throwable t) {
+            ok = false;
+            r.append(" pingprobe=FAIL ").append(t);
+        }
+        // every protocol in the live list yields a ping or an explicit failure (never "untested"/"testing")
         try {
             List<Sub.Item> live = Sub.parse(Sub.fetch(), false);
-            int answered = 0;
+            Map<String, String> seen = new HashMap<String, String>();
+            boolean all = true;
             long t0 = System.currentTimeMillis();
             for (Sub.Item i : live) {
-                if (i.kind == Sub.IKE) { Log.i("RDXDELAY", i.name + ": IKEv2 (not delay-tested)"); continue; }
-                int d = Core.delay(i.link, 4000);
-                if (d > 0) answered++;
-                Log.i("RDXDELAY", i.name + ": " + (d > 0 ? d + "ms" : "no answer"));
+                String proto = i.kind == Sub.IKE ? "ikev2" : i.kind == Sub.SSH ? "ssh" : i.link.substring(0, i.link.indexOf("://"));
+                int d = Ping.measure(i.link);
+                Integer st = Sub.DELAYS.get(i.link);
+                boolean approx = Ping.APPROX.containsKey(i.link);
+                boolean good = (d > 0 && st != null && st == d) || (d == -1 && st != null && st == -1 && !approx);
+                if (!good) all = false;
+                if (!seen.containsKey(proto) || d > 0) seen.put(proto, d > 0 ? (approx ? "~" : "") + d + "ms" : "fail");
+                Log.i("RDXPING", i.name + " [" + proto + "]: " + (d > 0 ? (approx ? "~" : "") + d + "ms" : "no answer") + (good ? "" : " INCONSISTENT"));
             }
-            Log.i("RDXDELAY", "answered " + answered + "/" + live.size() + " in " + (System.currentTimeMillis() - t0) + "ms (sequential)");
+            Log.i("RDXPING", "per protocol " + seen + " in " + (System.currentTimeMillis() - t0) + "ms");
+            boolean kinds = seen.containsKey("ssh") && seen.containsKey("ikev2");
+            if (all && kinds) r.append(" protoping=ok").append(seen);
+            else { ok = false; r.append(" protoping=FAIL all=").append(all).append(" kinds=").append(seen.keySet()); }
         } catch (Throwable t) {
-            Log.i("RDXDELAY", "live delay skipped: " + t);
+            // no internet in the emulator is not an app fault
+            r.append(" protoping=skipped(").append(t.getClass().getSimpleName()).append(")");
         }
+        Log.i("RDXSELFTEST", (ok ? "PASS " : "FAIL ") + r);
         runOnUiThread(new Runnable() { public void run() { finish(); } });
     }
 }

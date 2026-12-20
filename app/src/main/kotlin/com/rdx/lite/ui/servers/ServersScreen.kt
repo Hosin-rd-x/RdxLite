@@ -374,7 +374,7 @@ private fun ServerCard(
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = onContainer,
-                        maxLines = 1,
+                        maxLines = 2, // long single rows ("آمریکا ⟫ Shadowsocks") wrap instead of "Shado…"
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false),
                     )

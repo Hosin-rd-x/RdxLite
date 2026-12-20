@@ -27,29 +27,37 @@ ui_has() { adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1; adb pull /
 echo "=== native self-test"
 adb logcat -c
 adb shell am start -W -n com.rdx.lite/.SelfTest
-for i in $(seq 1 30); do sleep 2; adb logcat -d -s RDXSELFTEST:I > /tmp/self.txt; grep -q "RDXSELFTEST: \(PASS\|FAIL\)" /tmp/self.txt && break; done
+for i in $(seq 1 120); do sleep 2; adb logcat -d -s RDXSELFTEST:I > /tmp/self.txt; grep -q "RDXSELFTEST: \(PASS\|FAIL\)" /tmp/self.txt && break; done
 cat /tmp/self.txt
-sleep 40
-echo "=== live delay from the emulator (informational)"
-adb logcat -d -s RDXDELAY:I | tail -30
+echo "=== per-protocol ping from the emulator (Ping.measure, RDX VPN's method)"
+adb logcat -d -s RDXPING:I | tail -30
 grep -q "RDXSELFTEST: PASS" /tmp/self.txt || { echo "SELFTEST FAILED"; adb logcat -d | grep -iE "rdx|hev|UnsatisfiedLink|FATAL" | tail -40; exit 1; }
+
+echo "=== launcher icon"
+adb shell input keyevent 3; sleep 2
+adb shell input swipe 540 1800 540 400 300; sleep 3
+adb exec-out screencap -p > shots/v131-0-launcher.png
+adb shell input keyevent 3; sleep 1
 
 echo "=== UI smoke"
 adb logcat -c
 adb shell am start -W -n com.rdx.lite/.MainActivity
 sleep 15
-adb exec-out screencap -p > shots/v13-1-home.png
+adb exec-out screencap -p > shots/v131-1-home.png
 adb shell pidof com.rdx.lite || { echo "APP NOT RUNNING"; adb logcat -d | grep -A20 "FATAL EXCEPTION" | head -60; exit 1; }
 died() { adb shell pidof com.rdx.lite >/dev/null || { echo "APP DIED $1"; adb logcat -d | grep -A30 "FATAL EXCEPTION" | head -80; exit 1; }; }
 tap_text "سرورها" && sleep 3 || echo "servers tab not found"
-adb exec-out screencap -p > shots/v13-2-servers.png
+adb exec-out screencap -p > shots/v131-2-servers.png
 died "on servers tab"
-if tap_text "افزودن سرور"; then sleep 2; adb exec-out screencap -p > shots/v13-3-add.png; tap_text "لغو" || adb shell input keyevent 4; sleep 1; else echo "add button not found"; fi
+if tap_text "افزودن سرور"; then sleep 2; adb exec-out screencap -p > shots/v131-3-add.png; tap_text "لغو" || adb shell input keyevent 4; sleep 1; else echo "add button not found"; fi
 died "after add"
-if tap_text "تست تأخیر"; then sleep 15; adb exec-out screencap -p > shots/v13-4-ping.png; else echo "ping button not found"; fi
+if tap_text "تست تأخیر"; then sleep 15; adb exec-out screencap -p > shots/v131-4-ping.png; else echo "ping button not found"; fi
 died "after ping"
-if tap_text "باز کردن"; then sleep 2; adb exec-out screencap -p > shots/v13-5-group.png; else echo "no collapsible group"; fi
-if tap_text "باز کردن"; then sleep 2; adb exec-out screencap -p > shots/v13-6-groups.png; fi
+if tap_text "باز کردن"; then sleep 2; adb exec-out screencap -p > shots/v131-5-group.png; else echo "no collapsible group"; fi
+adb shell input swipe 540 1500 540 700 400; sleep 2
+adb exec-out screencap -p > shots/v131-6-group-scrolled.png
+adb shell input swipe 540 1500 540 700 400; sleep 2
+adb exec-out screencap -p > shots/v131-6b-group-scrolled.png
 died "after expand"
 ui_has 'ms' || true; python3 - <<'P'
 import re
@@ -57,17 +65,18 @@ x=open('/tmp/ui.xml',encoding='utf-8').read()
 print("ping labels on screen:", re.findall(r'text="([^"]*ms[^"]*)"', x)[:12])
 P
 tap_text "خانه" && sleep 2 || echo "home tab not found"
+adb exec-out screencap -p > shots/v131-7-home-pinged.png
 
 echo "=== live connect (informational)"
 CONNECTED=no
 if tap_text "اتصال"; then
   sleep 1
-  adb exec-out screencap -p > shots/v13-7-tap.png
+  adb exec-out screencap -p > shots/v131-7b-tap.png
   sleep 2
   tap_text "OK" || tap_text "تأیید" || true
   for i in $(seq 1 20); do sleep 2; if ui_has "content-desc=\"قطع اتصال\""; then CONNECTED=yes; break; fi; done
-  sleep 3
-  adb exec-out screencap -p > shots/v13-8-connected.png
+  sleep 12
+  adb exec-out screencap -p > shots/v131-8-connected.png
 fi
 echo "CONNECTED=$CONNECTED"
 adb logcat -d -s RDXTIME:I | tail -10
@@ -76,10 +85,14 @@ if [ "$CONNECTED" = yes ]; then
   echo "HTTP through VPN: $R"
   adb shell dumpsys connectivity | grep -iE "VPN|tun0" | head -5
   sleep 2
-  adb exec-out screencap -p > shots/v13-9-traffic.png
-  if tap_text "قطع اتصال"; then sleep 4; ui_has "content-desc=\"اتصال\"" && echo "DISCONNECT=ok" || echo "DISCONNECT=not idle"; adb exec-out screencap -p > shots/v13-10-after-stop.png; fi
+  adb exec-out screencap -p > shots/v131-9-traffic.png
+  if tap_text "قطع اتصال"; then sleep 4; ui_has "content-desc=\"اتصال\"" && echo "DISCONNECT=ok" || echo "DISCONNECT=not idle"; adb exec-out screencap -p > shots/v131-10-after-stop.png; fi
   adb logcat -d -s RDXTIME:I | tail -4
 fi
+echo "=== short screen (<700dp)"
+adb shell wm size 1080x1500; sleep 4
+adb exec-out screencap -p > shots/v131-11-short.png
+adb shell wm size reset; sleep 2
 adb logcat -d | grep -A20 "FATAL EXCEPTION" | head -40
 adb shell pidof com.rdx.lite >/dev/null || { echo "APP DIED"; exit 1; }
 echo "EMU DONE"

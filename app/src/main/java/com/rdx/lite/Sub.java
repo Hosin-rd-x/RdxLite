@@ -172,11 +172,21 @@ final class Sub {
         }
     }
 
-    /** Real delay through Xray (blocking; call from a background thread). Updates DELAYS. */
+    /**
+     * Auto-select probe (blocking): Xray real delay (RDX VPN's method), SSH a full
+     * handshake so a server that refuses us is never picked. The number stored and
+     * returned for SSH is RDX VPN's TCP ping, so list and auto agree. Updates DELAYS.
+     */
     static int delay(String l, int timeoutMs) {
         int d;
         try { d = Core.delay(l, timeoutMs); } catch (Throwable t) { d = -1; }
+        if (d > 0 && kind(l) == SSH) {
+            String[] hp = hostPort(l);
+            int tcp = hp == null ? -1 : Ping.tcp(hp[0], Ping.parsePort(hp[1]), 2500);
+            if (tcp > 0) d = tcp;
+        }
         DELAYS.put(l, d > 0 ? d : -1);
+        if (d > 0) Ping.APPROX.remove(l);
         return d;
     }
 }

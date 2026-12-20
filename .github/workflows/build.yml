@@ -183,5 +183,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           V=${GITHUB_REF_NAME#v}
-          gh release create "$GITHUB_REF_NAME" out/*.apk -R "$GITHUB_REPOSITORY" --title "ریحانه VPN $V" \
-            --notes "ریحانه VPN $V — armeabi-v7a (همه گوشی‌ها) و arm64-v8a"
+          gh release create "$GITHUB_REF_NAME" out/*.apk -R "$GITHUB_REPOSITORY" --title "RDX VPN Lite $V" \
+            --notes "RDX VPN Lite $V — armeabi-v7a (همه گوشی‌ها) و arm64-v8a"
