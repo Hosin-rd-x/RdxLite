@@ -25,10 +25,10 @@ jobs:
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: '21'
       - uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '8.10.2'
+          gradle-version: '9.7.1'
 
       - name: Go deps
         run: |
@@ -84,7 +84,7 @@ jobs:
           RDX_KS_PASS: ${{ secrets.RDX_KS_PASS }}
         run: |
           if [ -n "$KS_B64" ]; then echo "$KS_B64" | base64 -d > /tmp/rdx.p12; export RDX_KS_FILE=/tmp/rdx.p12; echo "release key: yes"; else echo "release key: NO (debug signing)"; fi
-          gradle --no-daemon -q :app:assembleRelease
+          gradle --no-daemon -q :app:assembleRelease --warning-mode=none
           rm -f /tmp/rdx.p12
           unset RDX_KS_FILE
           RDX_ABIS=x86_64 gradle --no-daemon -q :app:assembleSelftest
@@ -106,7 +106,10 @@ jobs:
             $BT/apksigner verify -v --print-certs $f 2>&1 | grep -vE "^WARNING" | head -12 || fail=1
             $BT/apksigner verify $f >/dev/null 2>&1 && echo "signature: OK" || { echo "signature: FAIL"; fail=1; }
             $BT/zipalign -c -P 16 4 $f >/dev/null && echo "zipalign/16k: ok"
-            unzip -lv $f | grep -E "\.so|classes.dex|resources.arsc|AndroidManifest"
+            unzip -lv $f | grep -E "\.so|classes.*\.dex|resources.arsc|AndroidManifest"
+            echo "-- size by part (compressed bytes in the APK)"
+            unzip -lv $f | awk 'NR>3 && $1 ~ /^[0-9]+$/ && NF>=8 {n=$8; g="other"; if (n ~ /^lib\//) g="native libs"; else if (n ~ /\.dex$/) g="dex (code)"; else if (n ~ /^res\/font/) g="fonts"; else if (n ~ /^res\//) g="res files"; else if (n=="resources.arsc") g="resources.arsc"; c[g]+=$3} END {for (k in c) printf "  %-16s %d\n", k, c[k]}'
+            unzip -lv $f | awk 'NR>3 && $1 ~ /^[0-9]+$/ && NF>=8' | sort -k3 -n -r | head -8
             # JNI guard: every native hev-socks5-tunnel registers must exist in the dex (v1.0.0 bug)
             abi=$(unzip -l $f | grep -o "lib/[^/]*/libhev" | head -1 | cut -d/ -f2)
             unzip -p $f classes.dex > /tmp/c.dex

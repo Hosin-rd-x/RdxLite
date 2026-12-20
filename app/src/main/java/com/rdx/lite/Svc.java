@@ -43,7 +43,12 @@ public class Svc extends VpnService {
     private static ParcelFileDescriptor tun;
     private static boolean hevUp;
 
+    /** When the current session became CONNECTED (ms), 0 when not connected. Drives the elapsed clock. */
+    static volatile long since;
+
     static void set(int s, String e) {
+        if (s == CONNECTED && state != CONNECTED) since = System.currentTimeMillis();
+        else if (s != CONNECTED) since = 0;
         state = s;
         error = e == null ? "" : e;
         if (s != CONNECTING) phase = "";
@@ -64,6 +69,7 @@ public class Svc extends VpnService {
             WORK.execute(new Runnable() { public void run() { Ike.stop(a); } });
         }
         state = CONNECTING;
+        since = 0;
         error = "";
         phase = "";
         auto = "auto".equals(i.getAction());
@@ -96,6 +102,7 @@ public class Svc extends VpnService {
         ike = true;
         auto = false;
         state = CONNECTING;
+        since = 0;
         error = "";
         phase = "اتصال IKEv2 با کلاینت خود اندروید";
         notifyUi();
