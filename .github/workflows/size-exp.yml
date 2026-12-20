@@ -13,8 +13,8 @@ jobs:
       - name: tidy
         run: |
           go version
-          go mod tidy || true
-          go get github.com/xtls/xray-core@v26.11.9
+          true
+          go get github.com/xtls/xray-core@676eaf66f8f05d4d558ee7a74b4736623d3feeb9
           go mod tidy
       - name: build
         run: |
