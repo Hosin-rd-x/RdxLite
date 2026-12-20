@@ -103,6 +103,7 @@ import androidx.compose.ui.layout.Placeable
 import androidx.compose.ui.layout.layoutId
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.booleanResource
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -292,8 +293,15 @@ internal fun PortalTopBar(
     ) {
         StatusPill(state, animate)
         Spacer(Modifier.weight(1f))
-        // RDX VPN's own header ("RDX VPN™") with a small "Lite" after it
-        Text(
+        // rdx flavor: RDX VPN's own header ("RDX VPN™") with a small "Lite" after it;
+        // reyhaneh flavor: plain app name (as in v1.3.0)
+        if (!booleanResource(R.bool.brand_rdx)) Text(
+            text = stringResource(R.string.app_name),
+            style = MaterialTheme.typography.titleMediumEmphasized,
+            color = cs.onSurface,
+            maxLines = 1,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+        ) else Text(
             text = androidx.compose.ui.text.buildAnnotatedString {
                 append("\u2066RDX VPN\u2122 ")
                 pushStyle(androidx.compose.ui.text.SpanStyle(fontSize = MaterialTheme.typography.labelSmall.fontSize, color = cs.onSurfaceVariant))
@@ -829,6 +837,14 @@ private fun PortalDoor(
                     color = ink,
                     maxLines = 1,
                     softWrap = false,
+                )
+            } else if (!booleanResource(R.bool.brand_rdx)) {
+                // reyhaneh flavor: the heart mark (ic_stat), as in v1.3.0
+                Icon(
+                    painterResource(R.drawable.ic_stat),
+                    contentDescription = null,
+                    tint = ink,
+                    modifier = Modifier.size(doorSize * 0.36f),
                 )
             } else {
                 // RDX VPN's glyph with a tiny "Lite" at its bottom-left

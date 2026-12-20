@@ -61,6 +61,13 @@ android {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
     }
+    // v1.3.1: one code base, two apps. rdx = «RDX VPN Lite» (RDX logo, updates com.rdx.lite in place);
+    // reyhaneh = «ریحانه VPN» (heart mark, own package so both can live on one phone).
+    flavorDimensions += 'brand'
+    productFlavors {
+        rdx { dimension 'brand'; applicationId 'com.rdx.lite'; manifestPlaceholders = [appIcon: '@mipmap/ic_launcher'] }
+        reyhaneh { dimension 'brand'; applicationId 'com.rdx.reyhaneh'; manifestPlaceholders = [appIcon: '@drawable/ic_launcher'] }
+    }
     buildFeatures { compose true; buildConfig false }
     lint { checkReleaseBuilds false; abortOnError false }
     dependenciesInfo { includeInApk false; includeInBundle false }

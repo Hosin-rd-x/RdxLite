@@ -90,9 +90,11 @@ jobs:
           RDX_ABIS=x86_64 gradle --no-daemon -q :app:assembleSelftest
           mkdir -p out out-test
           for a in armeabi-v7a arm64-v8a; do
-            cp app/build/outputs/apk/release/app-$a-release.apk out/RdxLite-$RDX_VNAME-$a.apk
+            cp app/build/outputs/apk/rdx/release/app-rdx-$a-release.apk out/RdxVpnLite-$RDX_VNAME-$a.apk
+            cp app/build/outputs/apk/reyhaneh/release/app-reyhaneh-$a-release.apk out/ReyhanehVPN-$RDX_VNAME-$a.apk
           done
-          cp app/build/outputs/apk/selftest/app-x86_64-selftest.apk out-test/selftest-x86_64.apk
+          cp app/build/outputs/apk/rdx/selftest/app-rdx-x86_64-selftest.apk out-test/selftest-rdx-x86_64.apk
+          cp app/build/outputs/apk/reyhaneh/selftest/app-reyhaneh-x86_64-selftest.apk out-test/selftest-reyhaneh-x86_64.apk
 
       - name: Inspect APKs
         run: |
@@ -162,7 +164,7 @@ jobs:
           target: google_apis
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot
-          script: bash ci/emu.sh
+          script: bash ci/emu.sh out-test/selftest-rdx-x86_64.apk com.rdx.lite v131-rdx && bash ci/emu.sh out-test/selftest-reyhaneh-x86_64.apk com.rdx.reyhaneh v131-rey
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -183,5 +185,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           V=${GITHUB_REF_NAME#v}
-          gh release create "$GITHUB_REF_NAME" out/*.apk -R "$GITHUB_REPOSITORY" --title "RDX VPN Lite $V" \
-            --notes "RDX VPN Lite $V — armeabi-v7a (همه گوشی‌ها) و arm64-v8a"
+          gh release create "$GITHUB_REF_NAME" out/*.apk -R "$GITHUB_REPOSITORY" --title "RDX VPN Lite / ریحانه VPN $V" \
+            --notes "RdxVpnLite = RDX VPN Lite (com.rdx.lite) · ReyhanehVPN = ریحانه VPN (com.rdx.reyhaneh) — armeabi-v7a (همه گوشی‌ها) و arm64-v8a"

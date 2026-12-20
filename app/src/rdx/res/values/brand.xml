@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">RDX VPN Lite</string>
+    <!-- RDX logo + tiny "Lite" in the door and the "RDX VPN™ Lite" header -->
+    <bool name="brand_rdx">true</bool>
+</resources>
