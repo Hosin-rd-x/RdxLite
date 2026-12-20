@@ -266,7 +266,7 @@ class MainActivity : ComponentActivity() {
             return ServersUi.AUTO_TITLE to (if (last.isEmpty()) "سریع‌ترین سرور را پیدا می‌کند و وصل می‌شود" else "دفعه قبل: $last")
         }
         val it = find(selected)
-        return (it?.name ?: ServersUi.AUTO_TITLE) to null
+        return (if (it != null) nameOf(it.link) else ServersUi.AUTO_TITLE) to null
     }
 
     @Composable
@@ -414,7 +414,8 @@ class MainActivity : ComponentActivity() {
         return mine.firstOrNull { it.link == link } ?: rdx.firstOrNull { it.link == link }
     }
 
-    private fun nameOf(link: String?): String = find(link)?.name ?: ""
+    /** Short Persian label for home/auto lines ("سوئد ⟫ VLESS"); personal configs keep their own name. */
+    private fun nameOf(link: String?): String = find(link)?.let { com.rdx.lite.ui.servers.singleName(profileOf(it), layout) } ?: ""
 
     // ---------- UI state ----------
 
