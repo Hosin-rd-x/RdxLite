@@ -1,6 +1,8 @@
 name: size-exp2
 on:
-  workflow_dispatch:
+  push:
+    branches: [dev]
+    paths: [".github/workflows/size-exp2.yml"]
 jobs:
   exp:
     runs-on: ubuntu-latest
@@ -61,3 +63,4 @@ jobs:
           echo "--- importers inside xray of quic/grpc:"
           CGO_ENABLED=1 GOOS=android GOARCH=arm64 CC=$TC/aarch64-linux-android21-clang go list -deps -f '{{.ImportPath}} {{join .Imports " "}}' ./jni | grep -E " (github.com/(apernet|quic-go)/quic-go|google.golang.org/grpc|gvisor.dev)[^ ]*" -o | sort | uniq -c | sort -rn | head -20
           CGO_ENABLED=1 GOOS=android GOARCH=arm64 CC=$TC/aarch64-linux-android21-clang go list -deps -f '{{.ImportPath}}: {{join .Imports " "}}' ./jni | grep -E "(quic-go|google.golang.org/grpc|gvisor.dev)" | grep "^github.com/xtls" | cut -c1-300 | head -30
+# r1
