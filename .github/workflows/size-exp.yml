@@ -1,0 +1,30 @@
+name: size-exp
+on:
+  workflow_dispatch:
+jobs:
+  exp:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: 'stable'
+          check-latest: true
+      - name: tidy
+        run: |
+          go version
+          go mod tidy || true
+          go get github.com/xtls/xray-core@v26.11.9
+          go mod tidy
+      - name: build
+        run: |
+          set -e
+          TC=$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin
+          for v in a b; do
+            for abi in arm64 arm; do
+              if [ $abi = arm64 ]; then CC=$TC/aarch64-linux-android21-clang; else CC=$TC/armv7a-linux-androideabi21-clang; fi
+              CGO_ENABLED=1 GOOS=android GOARCH=$abi GOARM=7 CC=$CC go build -buildmode=c-shared -trimpath -ldflags="-s -w -buildid=" -o out/$v-$abi.so ./exp/$v
+            done
+          done
+          ls -l out/*.so
+          for f in out/*.so; do echo "$f $(stat -c%s $f) gz=$(gzip -9c $f | wc -c)"; done
