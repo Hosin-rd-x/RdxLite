@@ -41,7 +41,8 @@ echo "screen ${W}x${H} density $(adb shell wm density | tr -d '\r' | tail -1)"
 swipe_up() { adb shell input swipe $((W/2)) $((H*3/4)) $((W/2)) $((H/4)) 400; }
 echo "=== launcher icon"
 adb shell input keyevent 3; sleep 2
-adb shell input swipe $((W/2)) $((H*9/10)) $((W/2)) $((H/5)) 300; sleep 3
+adb shell input keyevent 284; sleep 3   # KEYCODE_ALL_APPS opens the app drawer
+ui_has "VPN" || { adb shell input swipe $((W/2)) $((H*9/10)) $((W/2)) $((H/5)) 300; sleep 3; }
 adb exec-out screencap -p > shots/$P-0-launcher.png
 adb shell input keyevent 3; sleep 1
 
