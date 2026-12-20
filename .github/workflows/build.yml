@@ -89,6 +89,7 @@ jobs:
             NDK_APPLICATION_MK=Application.mk APP_ABI="armeabi-v7a arm64-v8a x86_64" APP_PLATFORM=android-21 \
             APP_CFLAGS="-Os -ffunction-sections -fdata-sections" APP_LDFLAGS="-Wl,--gc-sections -Wl,-z,max-page-size=16384" >/dev/null
           for a in armeabi-v7a arm64-v8a x86_64; do
+            mkdir -p $GITHUB_WORKSPACE/app/src/main/jniLibs/$a
             cp libs/$a/libhev-socks5-tunnel.so $GITHUB_WORKSPACE/app/src/main/jniLibs/$a/
           done
           ls -l $GITHUB_WORKSPACE/app/src/main/jniLibs/*/
