@@ -9,7 +9,7 @@ android {
     defaultConfig {
         applicationId 'com.rdx.lite'
         // v1.3.0: Jetpack Compose (the real RDX VPN UI) needs Android 6.0+.
-        minSdk 23
+        minSdk 24
         targetSdk 33
         versionCode Integer.parseInt(System.getenv('RDX_VCODE') ?: '1')
         versionName System.getenv('RDX_VNAME') ?: '1.0.0'
@@ -81,7 +81,7 @@ dependencies {
 kotlin {
     compilerOptions {
         jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
-        freeCompilerArgs.add('-Xskip-metadata-version-check')
+        freeCompilerArgs.addAll(['-Xskip-metadata-version-check', '-opt-in=androidx.compose.material3.ExperimentalMaterial3Api', '-opt-in=androidx.compose.material3.ExperimentalMaterial3ExpressiveApi'])
     }
 }
 
