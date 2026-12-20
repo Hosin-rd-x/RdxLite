@@ -1,0 +1,5 @@
+-keep class com.rdx.lite.Core { native <methods>; }
+-keep class hev.htproxy.TProxyService { native <methods>; }
+-keepclasseswithmembernames class * { native <methods>; }
+-repackageclasses ''
+-allowaccessmodification
