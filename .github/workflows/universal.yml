@@ -1,0 +1,121 @@
+name: universal
+# Manual only: rebuild an existing release tag as ONE universal APK per app
+# (armeabi-v7a + arm64-v8a in one file) and ADD it to that release.
+# Existing assets are never replaced (gh release upload without --clobber).
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'existing release tag (v1.3.1 or mini-v1.0.0)'
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  universal:
+    runs-on: ubuntu-latest
+    env:
+      XRAY_COMMIT: 676eaf66f8f05d4d558ee7a74b4736623d3feeb9
+      HEV_TAG: 2.21.0
+      XRAY_GCFLAGS: "-gcflags=all=-l -gcflags=std="
+      TAG: ${{ inputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version: 'stable'
+          check-latest: true
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.7.1'
+      - name: Mode + version
+        run: |
+          if [[ "$TAG" == mini-v* ]]; then M=mini; V=${TAG#mini-v}; else M=full; V=${TAG#v}; fi
+          IFS=. read a b c <<< "${V%%-*}"
+          echo "MODE=$M" >> $GITHUB_ENV
+          echo "RDX_VNAME=$V" >> $GITHUB_ENV
+          echo "RDX_VCODE=$((a*10000 + b*100 + c))" >> $GITHUB_ENV
+          echo "mode=$M version=$V code=$((a*10000 + b*100 + c)) commit=$(git rev-parse HEAD)"
+      - name: Go deps
+        run: |
+          go get github.com/xtls/xray-core@$XRAY_COMMIT
+          go mod tidy
+      - name: Build libxray.so (ARM only)
+        run: |
+          TC=$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin
+          build() {
+            if [ "$MODE" = full ]; then
+              # v1.3.1 layout: libxray in app/src/main/jniLibs (exactly as the v1.3.1 tag workflow)
+              D=app/src/main/jniLibs/$3; mkdir -p $D
+              CGO_ENABLED=1 GOOS=android GOARCH=$1 GOARM=7 CC=$TC/$2 \
+                go build -buildmode=c-shared -trimpath $XRAY_GCFLAGS \
+                -ldflags="-s -w -buildid= -checklinkname=0 -extldflags=-Wl,-z,max-page-size=16384" \
+                -o $D/libxray.so ./jni
+              rm -f $D/libxray.h
+            else
+              D=app/src/mini/jniLibs/$3; mkdir -p $D app/src/main/jniLibs/$3
+              CGO_ENABLED=1 GOOS=android GOARCH=$1 GOARM=7 CC=$TC/$2 \
+                go build -buildmode=c-shared -trimpath \
+                -ldflags="-s -w -buildid= -extldflags=-Wl,-z,max-page-size=16384" \
+                -o $D/libxray.so ./jnimini
+              rm -f $D/libxray.h
+              $TC/llvm-strip --strip-unneeded $D/libxray.so || true
+            fi
+          }
+          build arm64 aarch64-linux-android21-clang arm64-v8a
+          build arm armv7a-linux-androideabi21-clang armeabi-v7a
+          ls -l app/src/*/jniLibs/*/
+      - name: Build hev-socks5-tunnel
+        run: |
+          git clone -q --depth 1 --branch $HEV_TAG --recursive --shallow-submodules https://github.com/heiher/hev-socks5-tunnel.git /tmp/hev
+          cd /tmp/hev
+          $ANDROID_NDK_LATEST_HOME/ndk-build -j4 NDK_PROJECT_PATH=. APP_BUILD_SCRIPT=Android.mk \
+            NDK_APPLICATION_MK=Application.mk APP_ABI="armeabi-v7a arm64-v8a" APP_PLATFORM=android-21 \
+            APP_CFLAGS="-Os -ffunction-sections -fdata-sections" APP_LDFLAGS="-Wl,--gc-sections -Wl,-z,max-page-size=16384" >/dev/null
+          for a in armeabi-v7a arm64-v8a; do
+            mkdir -p $GITHUB_WORKSPACE/app/src/main/jniLibs/$a
+            cp libs/$a/libhev-socks5-tunnel.so $GITHUB_WORKSPACE/app/src/main/jniLibs/$a/
+          done
+      - name: Gradle (universal APK on, same code)
+        env:
+          KS_B64: ${{ secrets.RDX_KS_B64 }}
+          RDX_KS_PASS: ${{ secrets.RDX_KS_PASS }}
+        run: |
+          sed -i 's/universalApk false/universalApk true/' app/build.gradle
+          grep -n universalApk app/build.gradle
+          echo "$KS_B64" | base64 -d > /tmp/rdx.p12; export RDX_KS_FILE=/tmp/rdx.p12
+          O=app/build/outputs/apk; mkdir -p out
+          if [ "$MODE" = full ]; then
+            gradle --no-daemon -q :app:assembleReyhanehRelease :app:assembleRdxRelease --warning-mode=none
+            cp $O/reyhaneh/release/app-reyhaneh-universal-release.apk out/ReyhanehVPN-$RDX_VNAME-universal.apk
+            cp $O/rdx/release/app-rdx-universal-release.apk out/RdxVpnLite-$RDX_VNAME-universal.apk
+          else
+            gradle --no-daemon -q :app:assembleReyhanehMiniRelease :app:assembleRdxMiniRelease --warning-mode=none
+            cp $O/reyhanehMini/release/app-reyhaneh-mini-universal-release.apk out/ReyhanehVPNMini-$RDX_VNAME-universal.apk
+            cp $O/rdxMini/release/app-rdx-mini-universal-release.apk out/RdxVpnLiteMini-$RDX_VNAME-universal.apk
+          fi
+          rm -f /tmp/rdx.p12
+          ls -l out
+      - name: Inspect
+        run: |
+          BT=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)
+          for f in out/*.apk; do
+            echo "== $f $(stat -c%s $f) sha256=$(sha256sum $f | cut -d' ' -f1)"
+            $BT/aapt2 dump badging $f | grep -iE "^package|sdkVersion|native-code|application-label:"
+            $BT/apksigner verify --print-certs $f | grep -i "SHA-256"
+            unzip -l $f | grep "lib/"
+            for a in armeabi-v7a arm64-v8a; do for l in libxray.so libhev-socks5-tunnel.so; do
+              unzip -l $f | grep -q "lib/$a/$l" || { echo "MISSING lib/$a/$l"; exit 1; }; done; done
+            $BT/apksigner verify --print-certs $f | grep -q 7d37ad6bb63fb1d46879f7218518e83d41379bceb9f45f53c8b5f8a4df4b05b5 || { echo "WRONG CERT"; exit 1; }
+          done
+      - name: Add to existing release (no replace)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "$TAG" out/*.apk -R "$GITHUB_REPOSITORY"
