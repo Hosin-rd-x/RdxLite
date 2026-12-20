@@ -263,7 +263,7 @@ private fun LazyListScope.locationEntries(
                     profile = entry.profile,
                     active = entry.profile.id == ui.activeId,
                     onClick = { onSelect(entry.profile.id) },
-                    displayName = LayoutPlanner.displayName(entry.profile.name, layout),
+                    displayName = singleName(entry.profile, layout),
                 )
             }
             is LayoutEntry.Section -> {
@@ -572,6 +572,15 @@ internal fun LocationGroupHeader(
 }
 
 /** Country name in Persian ("سوئد"), the code itself when Android has no name for it. */
+/** A lone RDX server row: "<country> ⟫ <protocol>" in Persian instead of the long "❖ RDX ❖ …" label (display only). */
+internal fun singleName(p: VpnProfile, layout: com.rdx.lite.data.RemoteLayout): String {
+    val shown = LayoutPlanner.displayName(p.name, layout)
+    if (shown != p.name || !p.name.contains("RDX")) return shown
+    val code = LayoutPlanner.groupCountry(p) ?: return shown
+    val num = LayoutPlanner.serverSuffix(p.name)?.let { " $it" }.orEmpty()
+    return countryName(code) + num + " \u27EB " + RdxNames.protocolPart(p.name)
+}
+
 internal fun countryName(code: String): String {
     val name = runCatching { Locale("", code).getDisplayCountry(Locale("fa")) }.getOrNull().orEmpty()
     return name.ifBlank { code }

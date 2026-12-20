@@ -183,6 +183,8 @@ class MainActivity : ComponentActivity() {
     @Composable
     @Suppress("UNUSED_PARAMETER")
     private fun HomeTab(pad: PaddingValues, t: Int) {
+        // read the redraw counter here: Compose skips unused parameters, so passing it alone is not enough
+        if (tick < 0 || t < 0) return
         val s = Svc.state
         val state = when (s) {
             Svc.CONNECTED -> ConnectionState.Connected
@@ -270,6 +272,8 @@ class MainActivity : ComponentActivity() {
     @Composable
     @Suppress("UNUSED_PARAMETER")
     private fun ServersTab(pad: PaddingValues, t: Int) {
+        // read the redraw counter here: Compose skips unused parameters, so passing it alone is not enough
+        if (tick < 0 || t < 0) return
         val autoLive = Svc.state == Svc.CONNECTED && Svc.auto && !Svc.ike
         val autoLine = if (autoLive) "الان: " + nameOf(Svc.link) + (if (Svc.delay > 0) " · \u2066${Svc.delay} ms\u2069" else "")
         else {

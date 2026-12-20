@@ -51,7 +51,7 @@ died "after ping"
 if tap_text "باز کردن"; then sleep 2; adb exec-out screencap -p > shots/v13-5-group.png; else echo "no collapsible group"; fi
 if tap_text "باز کردن"; then sleep 2; adb exec-out screencap -p > shots/v13-6-groups.png; fi
 died "after expand"
-grep -c 'ms' /tmp/ui.xml >/dev/null; python3 - <<'P'
+ui_has 'ms' || true; python3 - <<'P'
 import re
 x=open('/tmp/ui.xml',encoding='utf-8').read()
 print("ping labels on screen:", re.findall(r'text="([^"]*ms[^"]*)"', x)[:12])
