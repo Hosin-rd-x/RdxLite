@@ -19,48 +19,21 @@ jobs:
       - name: variants
         run: |
           TC=$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin
-          b() { # name arch cc extra-gcflags extra-ld
-            CGO_ENABLED=1 GOOS=android GOARCH=$2 GOARM=7 CC=$TC/$3 go build -buildmode=c-shared -trimpath $4 \
-              -ldflags="-s -w -buildid= -checklinkname=0 $5 -extldflags=-Wl,-z,max-page-size=16384" -o /tmp/$1.so ./jni
-            echo "$1 $(stat -c%s /tmp/$1.so)"
+          b() { # name arch cc pkg gcflags...
+            n=$1; a=$2; cc=$3; pk=$4; shift 4
+            CGO_ENABLED=1 GOOS=android GOARCH=$a GOARM=7 CC=$TC/$cc go build -buildmode=c-shared -trimpath "$@" \
+              -ldflags="-s -w -buildid= -checklinkname=0 -extldflags=-Wl,-z,max-page-size=16384" -o /tmp/$n.so $pk
+            echo "SIZE $n $(stat -c%s /tmp/$n.so)"
           }
-          b base64 arm64 aarch64-linux-android21-clang "" ""
-          b basev7 arm armv7a-linux-androideabi21-clang "" ""
-          b noinl64 arm64 aarch64-linux-android21-clang "-gcflags=all=-l" ""
-          b noinlv7 arm armv7a-linux-androideabi21-clang "-gcflags=all=-l" ""
-          cp /tmp/base64.so /tmp/s64.so; $TC/llvm-strip --strip-all /tmp/s64.so; echo "llvm-strip64 $(stat -c%s /tmp/s64.so)"
-          for f in base64 basev7; do echo "$f gzip -9: $(gzip -9c /tmp/$f.so | wc -c)"; done
-          $TC/llvm-readelf -S -W /tmp/basev7.so | awk '{print}' | grep -E "\.text|\.rodata|\.data|gopclntab|typelink|itablink|noptr|\.go" 
-      - name: breakdown
-        run: |
-          TC=$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin
-          CGO_ENABLED=1 GOOS=android GOARCH=arm64 CC=$TC/aarch64-linux-android21-clang go build -buildmode=c-shared -trimpath -ldflags="-buildid= -checklinkname=0" -o b.so ./jni
-          go tool nm -size -sort size b.so > nm.txt
-          python3 - <<'P'
-          import re,collections
-          agg=collections.Counter()
-          for l in open('nm.txt'):
-              p=l.split()
-              if len(p)<4: continue
-              try: sz=int(p[1])
-              except: continue
-              name=' '.join(p[3:])
-              m=re.match(r'(?:type:|go:)?\*?\(?([\w./-]+?)(?:\.[\w(*]|$)',name)
-              key=m.group(1) if m else name[:40]
-              parts=key.split('/')
-              if key.startswith('github.com') or key.startswith('golang.org') or key.startswith('google.golang.org') or key.startswith('gvisor'):
-                  key='/'.join(parts[:5])
-              else: key='/'.join(parts[:2])
-              agg[key]+=sz
-          tot=sum(agg.values()); print("total sym bytes", tot)
-          for k,v in agg.most_common(70): print(f"{v:>10} {k}")
-          P
-          CGO_ENABLED=1 GOOS=android GOARCH=arm64 CC=$TC/aarch64-linux-android21-clang go list -deps ./jni | grep "\." | sed 's#\(github.com/[^/]*/[^/]*\).*#\1#' | sort | uniq -c | sort -rn | head -40
-          echo "--- why quic/grpc/gvisor/dns:"
-          for p in github.com/apernet/quic-go github.com/quic-go/quic-go google.golang.org/grpc gvisor.dev/gvisor github.com/miekg/dns github.com/xtls/xray-core/app/dns github.com/xtls/xray-core/transport/internet/finalmask; do
-            echo "== $p"; CGO_ENABLED=1 GOOS=android GOARCH=arm64 CC=$TC/aarch64-linux-android21-clang go mod why -m $p 2>/dev/null | head -8 || true
-          done
-          echo "--- importers inside xray of quic/grpc:"
-          CGO_ENABLED=1 GOOS=android GOARCH=arm64 CC=$TC/aarch64-linux-android21-clang go list -deps -f '{{.ImportPath}} {{join .Imports " "}}' ./jni | grep -E " (github.com/(apernet|quic-go)/quic-go|google.golang.org/grpc|gvisor.dev)[^ ]*" -o | sort | uniq -c | sort -rn | head -20
-          CGO_ENABLED=1 GOOS=android GOARCH=arm64 CC=$TC/aarch64-linux-android21-clang go list -deps -f '{{.ImportPath}}: {{join .Imports " "}}' ./jni | grep -E "(quic-go|google.golang.org/grpc|gvisor.dev)" | grep "^github.com/xtls" | cut -c1-300 | head -30
-# r1
+          b basev7 arm armv7a-linux-androideabi21-clang ./jni
+          b stdinl_v7 arm armv7a-linux-androideabi21-clang ./jni -gcflags=all=-l -gcflags=std=
+          b stdinl_64 arm64 aarch64-linux-android21-clang ./jni -gcflags=all=-l -gcflags=std=
+          b noinb_v7 arm armv7a-linux-androideabi21-clang ./exp/c
+          b noinb_64 arm64 aarch64-linux-android21-clang ./exp/c
+          b noinb_stdinl_v7 arm armv7a-linux-androideabi21-clang ./exp/c -gcflags=all=-l -gcflags=std=
+          b noinb_noinl_v7 arm armv7a-linux-androideabi21-clang ./exp/c -gcflags=all=-l
+          export CGO_ENABLED=1 GOOS=android GOARCH=arm64 CC=$TC/aarch64-linux-android21-clang
+          echo "--- exp/c deps with quic/lua/brrr/compress:"
+          go list -deps ./exp/c | grep -E "quic-go|gopher|brrr|klauspost|blake3|grpc|miekg" | sed 's#\(github.com/[^/]*/[^/]*\).*#\1#' | sort | uniq -c
+          echo "--- importers (jni):"
+          go list -deps -f '{{.ImportPath}}: {{join .Imports " "}}' ./jni | grep -E "gopher-lua|go-brrr|klauspost/compress|lukechampine|apernet/quic-go[^/ ]* " | grep -v "^github.com/(yuin|apernet|klauspost|molecule)" | cut -c1-260 | grep -E "^(github.com/xtls|rdxlite)" | head -30
