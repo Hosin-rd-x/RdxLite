@@ -31,8 +31,6 @@ func jstr(env *C.JNIEnv, s string) C.jstring {
 
 //export Java_com_rdx_lite_Core_start
 func Java_com_rdx_lite_Core_start(env *C.JNIEnv, _ C.jclass, link C.jstring, port C.jint) C.jstring {
-	debug.SetGCPercent(20)
-	debug.SetMemoryLimit(48 << 20)
 	if err := rdx.Start(gostr(env, link), uint32(port)); err != nil {
 		return jstr(env, err.Error())
 	}
@@ -50,6 +48,12 @@ func Java_com_rdx_lite_Core_check(env *C.JNIEnv, _ C.jclass, link C.jstring) C.j
 //export Java_com_rdx_lite_Core_stop
 func Java_com_rdx_lite_Core_stop(env *C.JNIEnv, _ C.jclass) {
 	rdx.Stop()
+}
+
+func init() {
+	// low-RAM phones: collect often, keep the Go heap small
+	debug.SetGCPercent(20)
+	debug.SetMemoryLimit(48 << 20)
 }
 
 func main() {}

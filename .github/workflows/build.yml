@@ -15,6 +15,7 @@ jobs:
     env:
       XRAY_COMMIT: 676eaf66f8f05d4d558ee7a74b4736623d3feeb9
       HEV_TAG: 2.21.0
+      XRAY_GCFLAGS: "-gcflags=all=-l -gcflags=std="
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -37,7 +38,7 @@ jobs:
 
       - name: Config test on real subscription lines
         run: |
-          go build -trimpath -o rdxtest ./cmd/rdxtest
+          go build -trimpath $XRAY_GCFLAGS -o rdxtest ./cmd/rdxtest
           curl -fsS --max-time 30 https://shop.hosinrdx.ir/rdx-server.txt -o /tmp/sub.txt
           echo "subscription bytes: $(stat -c%s /tmp/sub.txt)"
           ./rdxtest < /tmp/sub.txt
@@ -48,13 +49,14 @@ jobs:
           build() {
             mkdir -p app/src/main/jniLibs/$3
             CGO_ENABLED=1 GOOS=android GOARCH=$1 GOARM=7 CC=$TC/$2 \
-              go build -buildmode=c-shared -trimpath \
+              go build -buildmode=c-shared -trimpath $XRAY_GCFLAGS \
               -ldflags="-s -w -buildid= -checklinkname=0 -extldflags=-Wl,-z,max-page-size=16384" \
               -o app/src/main/jniLibs/$3/libxray.so ./jni
             rm -f app/src/main/jniLibs/$3/libxray.h
           }
           build arm64 aarch64-linux-android21-clang arm64-v8a
           build arm armv7a-linux-androideabi21-clang armeabi-v7a
+          build amd64 x86_64-linux-android21-clang x86_64   # emulator self-test only, never released
           ls -l app/src/main/jniLibs/*/
 
       - name: Build hev-socks5-tunnel
@@ -62,9 +64,9 @@ jobs:
           git clone -q --depth 1 --branch $HEV_TAG --recursive --shallow-submodules https://github.com/heiher/hev-socks5-tunnel.git /tmp/hev
           cd /tmp/hev
           $ANDROID_NDK_LATEST_HOME/ndk-build -j4 NDK_PROJECT_PATH=. APP_BUILD_SCRIPT=Android.mk \
-            NDK_APPLICATION_MK=Application.mk APP_ABI="armeabi-v7a arm64-v8a" APP_PLATFORM=android-21 \
+            NDK_APPLICATION_MK=Application.mk APP_ABI="armeabi-v7a arm64-v8a x86_64" APP_PLATFORM=android-21 \
             APP_CFLAGS="-Os -ffunction-sections -fdata-sections" APP_LDFLAGS="-Wl,--gc-sections -Wl,-z,max-page-size=16384" >/dev/null
-          for a in armeabi-v7a arm64-v8a; do
+          for a in armeabi-v7a arm64-v8a x86_64; do
             cp libs/$a/libhev-socks5-tunnel.so $GITHUB_WORKSPACE/app/src/main/jniLibs/$a/
           done
           ls -l $GITHUB_WORKSPACE/app/src/main/jniLibs/*/
@@ -76,7 +78,7 @@ jobs:
           echo "RDX_VNAME=$V" >> $GITHUB_ENV
           echo "RDX_VCODE=$((a*10000 + b*100 + c))" >> $GITHUB_ENV
 
-      - name: Gradle assembleRelease
+      - name: Gradle assembleRelease (+ CI selftest APK)
         env:
           KS_B64: ${{ secrets.RDX_KS_B64 }}
           RDX_KS_PASS: ${{ secrets.RDX_KS_PASS }}
@@ -84,10 +86,13 @@ jobs:
           if [ -n "$KS_B64" ]; then echo "$KS_B64" | base64 -d > /tmp/rdx.p12; export RDX_KS_FILE=/tmp/rdx.p12; echo "release key: yes"; else echo "release key: NO (debug signing)"; fi
           gradle --no-daemon -q :app:assembleRelease
           rm -f /tmp/rdx.p12
-          mkdir -p out
+          unset RDX_KS_FILE
+          RDX_ABIS=x86_64 gradle --no-daemon -q :app:assembleSelftest
+          mkdir -p out out-test
           for a in armeabi-v7a arm64-v8a; do
             cp app/build/outputs/apk/release/app-$a-release.apk out/RdxLite-$RDX_VNAME-$a.apk
           done
+          cp app/build/outputs/apk/selftest/app-x86_64-selftest.apk out-test/selftest-x86_64.apk
 
       - name: Inspect APKs
         run: |
@@ -102,6 +107,14 @@ jobs:
             $BT/apksigner verify $f >/dev/null 2>&1 && echo "signature: OK" || { echo "signature: FAIL"; fail=1; }
             $BT/zipalign -c -P 16 4 $f >/dev/null && echo "zipalign/16k: ok"
             unzip -lv $f | grep -E "\.so|classes.dex|resources.arsc|AndroidManifest"
+            # JNI guard: every native hev-socks5-tunnel registers must exist in the dex (v1.0.0 bug)
+            abi=$(unzip -l $f | grep -o "lib/[^/]*/libhev" | head -1 | cut -d/ -f2)
+            unzip -p $f classes.dex > /tmp/c.dex
+            unzip -p $f lib/$abi/libhev-socks5-tunnel.so > /tmp/h.so
+            for n in $(strings /tmp/h.so | grep -E "^TProxy[A-Za-z]+$" | sort -u); do
+              grep -q "$n" /tmp/c.dex && echo "jni $n: ok" || { echo "jni $n: MISSING in dex"; fail=1; }
+            done
+            grep -q "hev/htproxy/TProxyService" /tmp/c.dex && echo "jni class: ok" || { echo "jni class: MISSING"; fail=1; }
           done
           exit $fail
 
@@ -109,11 +122,59 @@ jobs:
         with:
           name: apks
           path: out/*.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: selftest
+          path: |
+            out-test/*.apk
+            ci/emu.sh
 
+  emu:
+    needs: apk
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: selftest
+          path: dl
+      - name: Prepare
+        run: |
+          mkdir -p out-test && cp dl/out-test/*.apk out-test/
+          ls -l out-test
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Emulator self-test (API 30 x86_64)
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 30
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot
+          script: bash ci/emu.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shots
+          path: shots/*.png
+
+  release:
+    needs: [apk, emu]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: apks
+          path: out
       - name: Release
-        if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" out/*.apk --title "RDX VPN™ Lite $RDX_VNAME" \
-            --notes "RDX VPN™ Lite $RDX_VNAME — armeabi-v7a (همه گوشی‌ها) و arm64-v8a"
+          V=${GITHUB_REF_NAME#v}
+          gh release create "$GITHUB_REF_NAME" out/*.apk -R "$GITHUB_REPOSITORY" --title "ریحانه VPN $V" \
+            --notes "ریحانه VPN $V — armeabi-v7a (همه گوشی‌ها) و arm64-v8a"

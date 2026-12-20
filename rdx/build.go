@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/xtls/xray-core/app/dispatcher"
 	"github.com/xtls/xray-core/app/proxyman"
@@ -22,7 +23,6 @@ import (
 	"github.com/xtls/xray-core/proxy/freedom"
 	"github.com/xtls/xray-core/proxy/shadowsocks"
 	"github.com/xtls/xray-core/proxy/shadowsocks_2022"
-	"github.com/xtls/xray-core/proxy/socks"
 	"github.com/xtls/xray-core/proxy/trojan"
 	"github.com/xtls/xray-core/proxy/vless"
 	vlessout "github.com/xtls/xray-core/proxy/vless/outbound"
@@ -36,7 +36,6 @@ import (
 	"github.com/xtls/xray-core/transport/internet/websocket"
 	"google.golang.org/protobuf/proto"
 
-	_ "github.com/xtls/xray-core/app/proxyman/inbound"
 	_ "github.com/xtls/xray-core/app/proxyman/outbound"
 	_ "github.com/xtls/xray-core/transport/internet/udp"
 )
@@ -417,26 +416,19 @@ func parseSS(link string) (proto.Message, *internet.StreamConfig, error) {
 		User: &protocol.User{Account: serial.ToTypedMessage(&shadowsocks.Account{Password: pass, CipherType: ct})}}}, sc, nil
 }
 
-// Config builds a full Xray config: SOCKS5 (with UDP) on 127.0.0.1:socksPort
-// in, the link's proxy out.
+// Config builds the Xray config: no inbounds (our own SOCKS5 server in
+// socks.go feeds the dispatcher), the link's proxy outbound first (default).
+// socksPort is unused here and kept for API compatibility.
 func Config(link string, socksPort uint32) (*core.Config, error) {
 	ob, sc, err := Outbound(link)
 	if err != nil {
 		return nil, err
 	}
-	in := &proxyman.ReceiverConfig{
-		PortList: &net.PortList{Range: []*net.PortRange{{From: socksPort, To: socksPort}}},
-		Listen:   net.NewIPOrDomain(net.LocalHostIP),
-	}
-	sk := &socks.ServerConfig{AuthType: socks.AuthType_NO_AUTH, UdpEnabled: true, Address: net.NewIPOrDomain(net.LocalHostIP)}
 	return &core.Config{
 		App: []*serial.TypedMessage{
 			serial.ToTypedMessage(&dispatcher.Config{}),
 			serial.ToTypedMessage(&proxyman.OutboundConfig{}),
-			serial.ToTypedMessage(&proxyman.InboundConfig{}),
 		},
-		Inbound: []*core.InboundHandlerConfig{{
-			Tag: "socks", ReceiverSettings: serial.ToTypedMessage(in), ProxySettings: serial.ToTypedMessage(sk)}},
 		Outbound: []*core.OutboundHandlerConfig{
 			{Tag: "proxy", SenderSettings: serial.ToTypedMessage(&proxyman.SenderConfig{StreamSettings: sc}), ProxySettings: serial.ToTypedMessage(ob)},
 			{Tag: "direct", ProxySettings: serial.ToTypedMessage(&freedom.Config{})},
@@ -444,11 +436,17 @@ func Config(link string, socksPort uint32) (*core.Config, error) {
 	}, nil
 }
 
-var inst *core.Instance
+var (
+	mu   sync.Mutex
+	inst *core.Instance
+	srv  *socksServer
+)
 
-// Start runs a new instance, stopping any previous one.
+// Start runs a new instance plus the local SOCKS5 server, stopping any previous one.
 func Start(link string, socksPort uint32) error {
-	Stop()
+	mu.Lock()
+	defer mu.Unlock()
+	stopLocked()
 	cfg, err := Config(link, socksPort)
 	if err != nil {
 		return err
@@ -461,11 +459,26 @@ func Start(link string, socksPort uint32) error {
 		in.Close()
 		return err
 	}
-	inst = in
+	s, err := startSocks(in, socksPort)
+	if err != nil {
+		in.Close()
+		return err
+	}
+	inst, srv = in, s
 	return nil
 }
 
 func Stop() {
+	mu.Lock()
+	defer mu.Unlock()
+	stopLocked()
+}
+
+func stopLocked() {
+	if srv != nil {
+		srv.close()
+		srv = nil
+	}
 	if inst != nil {
 		inst.Close()
 		inst = nil

@@ -29,12 +29,18 @@ android {
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
             signingConfig System.getenv('RDX_KS_FILE') ? signingConfigs.release : signingConfigs.debug
         }
+        // CI only: same R8/shrink as release + SelfTest activity, debug-signed, never published.
+        selftest {
+            initWith release
+            signingConfig signingConfigs.debug
+            matchingFallbacks = ['release']
+        }
     }
     splits {
         abi {
             enable true
             reset()
-            include 'armeabi-v7a', 'arm64-v8a'
+            include(*((System.getenv('RDX_ABIS') ?: 'armeabi-v7a,arm64-v8a').split(',')))
             universalApk false
         }
     }

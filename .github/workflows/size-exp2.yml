@@ -1,0 +1,39 @@
+name: size-exp2
+on:
+  push:
+    branches: [dev]
+    paths: [".github/workflows/size-exp2.yml"]
+jobs:
+  exp:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: 'stable'
+          check-latest: true
+      - name: tidy
+        run: |
+          go get github.com/xtls/xray-core@676eaf66f8f05d4d558ee7a74b4736623d3feeb9
+          go mod tidy
+      - name: variants
+        run: |
+          TC=$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin
+          b() { # name arch cc pkg gcflags...
+            n=$1; a=$2; cc=$3; pk=$4; shift 4
+            CGO_ENABLED=1 GOOS=android GOARCH=$a GOARM=7 CC=$TC/$cc go build -buildmode=c-shared -trimpath "$@" \
+              -ldflags="-s -w -buildid= -checklinkname=0 -extldflags=-Wl,-z,max-page-size=16384" -o /tmp/$n.so $pk
+            echo "SIZE $n $(stat -c%s /tmp/$n.so)"
+          }
+          b basev7 arm armv7a-linux-androideabi21-clang ./jni
+          b stdinl_v7 arm armv7a-linux-androideabi21-clang ./jni -gcflags=all=-l -gcflags=std=
+          b stdinl_64 arm64 aarch64-linux-android21-clang ./jni -gcflags=all=-l -gcflags=std=
+          b noinb_v7 arm armv7a-linux-androideabi21-clang ./exp/c
+          b noinb_64 arm64 aarch64-linux-android21-clang ./exp/c
+          b noinb_stdinl_v7 arm armv7a-linux-androideabi21-clang ./exp/c -gcflags=all=-l -gcflags=std=
+          b noinb_noinl_v7 arm armv7a-linux-androideabi21-clang ./exp/c -gcflags=all=-l
+          export CGO_ENABLED=1 GOOS=android GOARCH=arm64 CC=$TC/aarch64-linux-android21-clang
+          echo "--- exp/c deps with quic/lua/brrr/compress:"
+          go list -deps ./exp/c | grep -E "quic-go|gopher|brrr|klauspost|blake3|grpc|miekg" | sed 's#\(github.com/[^/]*/[^/]*\).*#\1#' | sort | uniq -c
+          echo "--- importers (jni):"
+          go list -deps -f '{{.ImportPath}}: {{join .Imports " "}}' ./jni | grep -E "gopher-lua|go-brrr|klauspost/compress|lukechampine|apernet/quic-go[^/ ]* " | grep -v "^github.com/(yuin|apernet|klauspost|molecule)" | cut -c1-260 | grep -E "^(github.com/xtls|rdxlite)" | head -30
