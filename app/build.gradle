@@ -63,10 +63,15 @@ android {
     }
     // v1.3.1: one code base, two apps. rdx = «RDX VPN Lite» (RDX logo, updates com.rdx.lite in place);
     // reyhaneh = «ریحانه VPN» (heart mark, own package so both can live on one phone).
-    flavorDimensions += 'brand'
+    // Mini (2026-12-20 18:10, Hossein: under 10 MB, drop Xray, only IKEv2 + SSH): second dimension.
+    // full = libxray.so with Xray (src/full/jniLibs); mini = SSH-only core (src/mini/jniLibs),
+    // own packages com.rdx.lite.mini / com.rdx.reyhaneh.mini so it never replaces a full install.
+    flavorDimensions += ['brand', 'size']
     productFlavors {
         rdx { dimension 'brand'; applicationId 'com.rdx.lite'; manifestPlaceholders = [appIcon: '@mipmap/ic_launcher'] }
         reyhaneh { dimension 'brand'; applicationId 'com.rdx.reyhaneh'; manifestPlaceholders = [appIcon: '@drawable/ic_launcher'] }
+        full { dimension 'size' }
+        mini { dimension 'size'; applicationIdSuffix '.mini' }
     }
     buildFeatures { compose true; buildConfig false }
     lint { checkReleaseBuilds false; abortOnError false }

@@ -2,7 +2,7 @@ name: build
 on:
   push:
     branches: [main]
-    tags: ['v*']
+    tags: ['v*', 'mini-v*']
     paths-ignore: ['**.md']
   workflow_dispatch:
 
@@ -18,6 +18,10 @@ jobs:
       XRAY_GCFLAGS: "-gcflags=all=-l -gcflags=std="
     steps:
       - uses: actions/checkout@v4
+      - name: Build set
+        run: |
+          # mini-v* tags build/test/release only the Mini apps (no Xray); everything else builds all four
+          if [[ "$GITHUB_REF" == refs/tags/mini-v* ]]; then echo "MINI_ONLY=1" >> $GITHUB_ENV; else echo "MINI_ONLY=0" >> $GITHUB_ENV; fi
       - uses: actions/setup-go@v5
         with:
           go-version: 'stable'
@@ -34,30 +38,48 @@ jobs:
         run: |
           go get github.com/xtls/xray-core@$XRAY_COMMIT
           go mod tidy
-          go vet ./rdx ./cmd/rdxtest
+          go vet ./rdx ./cmd/rdxtest ./mini ./cmd/minitest
 
       - name: Config test on real subscription lines
         run: |
-          go build -trimpath $XRAY_GCFLAGS -o rdxtest ./cmd/rdxtest
           curl -fsS --max-time 30 https://shop.hosinrdx.ir/rdx-server.txt -o /tmp/sub.txt
           echo "subscription bytes: $(stat -c%s /tmp/sub.txt)"
-          ./rdxtest < /tmp/sub.txt
+          if [ "$MINI_ONLY" != 1 ]; then
+            go build -trimpath $XRAY_GCFLAGS -o rdxtest ./cmd/rdxtest
+            ./rdxtest < /tmp/sub.txt
+          fi
+
+      - name: Mini core test (SSH only, no Xray) on real subscription lines
+        run: |
+          go build -trimpath -o minitest ./cmd/minitest
+          ./minitest < /tmp/sub.txt
 
       - name: Build libxray.so
         run: |
           TC=$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin
-          build() {
-            mkdir -p app/src/main/jniLibs/$3
+          build() { # goarch clang abi
+            if [ "$MINI_ONLY" != 1 ]; then
+              mkdir -p app/src/full/jniLibs/$3
+              CGO_ENABLED=1 GOOS=android GOARCH=$1 GOARM=7 CC=$TC/$2 \
+                go build -buildmode=c-shared -trimpath $XRAY_GCFLAGS \
+                -ldflags="-s -w -buildid= -checklinkname=0 -extldflags=-Wl,-z,max-page-size=16384" \
+                -o app/src/full/jniLibs/$3/libxray.so ./jni
+              rm -f app/src/full/jniLibs/$3/libxray.h
+            fi
+            # Mini core: SSH + SOCKS only (same JNI names, same lib name)
+            mkdir -p app/src/mini/jniLibs/$3
             CGO_ENABLED=1 GOOS=android GOARCH=$1 GOARM=7 CC=$TC/$2 \
-              go build -buildmode=c-shared -trimpath $XRAY_GCFLAGS \
-              -ldflags="-s -w -buildid= -checklinkname=0 -extldflags=-Wl,-z,max-page-size=16384" \
-              -o app/src/main/jniLibs/$3/libxray.so ./jni
-            rm -f app/src/main/jniLibs/$3/libxray.h
+              go build -buildmode=c-shared -trimpath \
+              -ldflags="-s -w -buildid= -extldflags=-Wl,-z,max-page-size=16384" \
+              -o app/src/mini/jniLibs/$3/libxray.so ./jnimini
+            rm -f app/src/mini/jniLibs/$3/libxray.h
+            $TC/llvm-strip --strip-unneeded app/src/mini/jniLibs/$3/libxray.so || true
           }
           build arm64 aarch64-linux-android21-clang arm64-v8a
           build arm armv7a-linux-androideabi21-clang armeabi-v7a
           build amd64 x86_64-linux-android21-clang x86_64   # emulator self-test only, never released
-          ls -l app/src/main/jniLibs/*/
+          mkdir -p app/src/main/jniLibs
+          ls -l app/src/*/jniLibs/*/
 
       - name: Build hev-socks5-tunnel
         run: |
@@ -67,13 +89,16 @@ jobs:
             NDK_APPLICATION_MK=Application.mk APP_ABI="armeabi-v7a arm64-v8a x86_64" APP_PLATFORM=android-21 \
             APP_CFLAGS="-Os -ffunction-sections -fdata-sections" APP_LDFLAGS="-Wl,--gc-sections -Wl,-z,max-page-size=16384" >/dev/null
           for a in armeabi-v7a arm64-v8a x86_64; do
+            mkdir -p $GITHUB_WORKSPACE/app/src/main/jniLibs/$a
             cp libs/$a/libhev-socks5-tunnel.so $GITHUB_WORKSPACE/app/src/main/jniLibs/$a/
           done
           ls -l $GITHUB_WORKSPACE/app/src/main/jniLibs/*/
 
       - name: Version
         run: |
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then V=${GITHUB_REF#refs/tags/v}; else V=0.0.$GITHUB_RUN_NUMBER; fi
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then V=${GITHUB_REF#refs/tags/v}
+          elif [[ "$GITHUB_REF" == refs/tags/mini-v* ]]; then V=${GITHUB_REF#refs/tags/mini-v}
+          else V=0.0.$GITHUB_RUN_NUMBER; fi
           IFS=. read a b c <<< "${V%%-*}"
           echo "RDX_VNAME=$V" >> $GITHUB_ENV
           echo "RDX_VCODE=$((a*10000 + b*100 + c))" >> $GITHUB_ENV
@@ -84,17 +109,29 @@ jobs:
           RDX_KS_PASS: ${{ secrets.RDX_KS_PASS }}
         run: |
           if [ -n "$KS_B64" ]; then echo "$KS_B64" | base64 -d > /tmp/rdx.p12; export RDX_KS_FILE=/tmp/rdx.p12; echo "release key: yes"; else echo "release key: NO (debug signing)"; fi
-          gradle --no-daemon -q :app:assembleRelease --warning-mode=none
+          if [ "$MINI_ONLY" = 1 ]; then REL=":app:assembleRdxMiniRelease :app:assembleReyhanehMiniRelease"; ST=":app:assembleRdxMiniSelftest :app:assembleReyhanehMiniSelftest"
+          else REL=":app:assembleRelease"; ST=":app:assembleSelftest"; fi
+          gradle --no-daemon -q $REL --warning-mode=none
           rm -f /tmp/rdx.p12
           unset RDX_KS_FILE
-          RDX_ABIS=x86_64 gradle --no-daemon -q :app:assembleSelftest
-          mkdir -p out out-test
+          RDX_ABIS=x86_64 gradle --no-daemon -q $ST
+          mkdir -p out/full out/mini out-test
+          O=app/build/outputs/apk
           for a in armeabi-v7a arm64-v8a; do
-            cp app/build/outputs/apk/rdx/release/app-rdx-$a-release.apk out/RdxVpnLite-$RDX_VNAME-$a.apk
-            cp app/build/outputs/apk/reyhaneh/release/app-reyhaneh-$a-release.apk out/ReyhanehVPN-$RDX_VNAME-$a.apk
+            if [ "$MINI_ONLY" != 1 ]; then
+              cp $O/rdxFull/release/app-rdx-full-$a-release.apk out/full/RdxVpnLite-$RDX_VNAME-$a.apk
+              cp $O/reyhanehFull/release/app-reyhaneh-full-$a-release.apk out/full/ReyhanehVPN-$RDX_VNAME-$a.apk
+            fi
+            cp $O/rdxMini/release/app-rdx-mini-$a-release.apk out/mini/RdxVpnLiteMini-$RDX_VNAME-$a.apk
+            cp $O/reyhanehMini/release/app-reyhaneh-mini-$a-release.apk out/mini/ReyhanehVPNMini-$RDX_VNAME-$a.apk
           done
-          cp app/build/outputs/apk/rdx/selftest/app-rdx-x86_64-selftest.apk out-test/selftest-rdx-x86_64.apk
-          cp app/build/outputs/apk/reyhaneh/selftest/app-reyhaneh-x86_64-selftest.apk out-test/selftest-reyhaneh-x86_64.apk
+          if [ "$MINI_ONLY" != 1 ]; then
+            cp $O/rdxFull/selftest/app-rdx-full-x86_64-selftest.apk out-test/selftest-rdx-x86_64.apk
+            cp $O/reyhanehFull/selftest/app-reyhaneh-full-x86_64-selftest.apk out-test/selftest-reyhaneh-x86_64.apk
+          fi
+          cp $O/rdxMini/selftest/app-rdx-mini-x86_64-selftest.apk out-test/selftest-rdxmini-x86_64.apk
+          cp $O/reyhanehMini/selftest/app-reyhaneh-mini-x86_64-selftest.apk out-test/selftest-reyhanehmini-x86_64.apk
+          ls -l out/*/ out-test/
 
       - name: Inspect APKs
         run: |
@@ -102,7 +139,7 @@ jobs:
           BT=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)
           echo "build-tools: $BT"
           fail=0
-          for f in out/*.apk; do
+          for f in out/*/*.apk; do
             echo "== $f $(stat -c%s $f) bytes sha256=$(sha256sum $f | cut -d' ' -f1)"
             $BT/aapt2 dump badging $f | grep -iE "^package|sdkVersion|native-code|application-label:"
             $BT/apksigner verify -v --print-certs $f 2>&1 | grep -vE "^WARNING" | head -12 || fail=1
@@ -130,7 +167,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: apks
-          path: out/*.apk
+          path: out/
       - uses: actions/upload-artifact@v4
         with:
           name: selftest
@@ -164,7 +201,7 @@ jobs:
           target: google_apis
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot
-          script: bash ci/emu.sh out-test/selftest-rdx-x86_64.apk com.rdx.lite v131-rdx && bash ci/emu.sh out-test/selftest-reyhaneh-x86_64.apk com.rdx.reyhaneh v131-rey
+          script: bash ci/emu-all.sh
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -173,7 +210,7 @@ jobs:
 
   release:
     needs: [apk, emu]
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/mini-v')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -184,6 +221,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          V=${GITHUB_REF_NAME#v}
-          gh release create "$GITHUB_REF_NAME" out/*.apk -R "$GITHUB_REPOSITORY" --title "RDX VPN Lite / ریحانه VPN $V" \
-            --notes "RdxVpnLite = RDX VPN Lite (com.rdx.lite) · ReyhanehVPN = ریحانه VPN (com.rdx.reyhaneh) — armeabi-v7a (همه گوشی‌ها) و arm64-v8a"
+          if [[ "$GITHUB_REF_NAME" == mini-v* ]]; then
+            V=${GITHUB_REF_NAME#mini-v}
+            gh release create "$GITHUB_REF_NAME" out/mini/*.apk -R "$GITHUB_REPOSITORY" --title "RDX VPN Lite Mini / ریحانه VPN Mini $V" \
+              --notes "نسخه Mini، زیر ۱۰ مگ، بدون Xray: فقط SSH و IKEv2 (IKEv2 فقط اندروید ۱۱+). RdxVpnLiteMini = com.rdx.lite.mini · ReyhanehVPNMini = com.rdx.reyhaneh.mini — armeabi-v7a (گوشی‌های ۳۲ بیتی مثل Galaxy A20) و arm64-v8a"
+          else
+            V=${GITHUB_REF_NAME#v}
+            gh release create "$GITHUB_REF_NAME" out/full/*.apk -R "$GITHUB_REPOSITORY" --title "RDX VPN Lite / ریحانه VPN $V" \
+              --notes "RdxVpnLite = RDX VPN Lite (com.rdx.lite) · ReyhanehVPN = ریحانه VPN (com.rdx.reyhaneh) — armeabi-v7a (همه گوشی‌ها) و arm64-v8a"
+          fi

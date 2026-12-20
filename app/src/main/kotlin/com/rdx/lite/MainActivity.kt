@@ -624,7 +624,7 @@ class MainActivity : ComponentActivity() {
         if (added == 0 && fresh.isEmpty()) {
             val why = when {
                 dup > 0 || urls.isNotEmpty() -> "این مورد قبلاً اضافه شده"
-                tried == 0 -> "لینکی پیدا نشد؛ vless، vmess، trojan، ss، ssh، IKEv2 یا لینک اشتراک"
+                tried == 0 -> getString(R.string.no_link)
                 else -> "این نوع کانفیگ در این برنامه پشتیبانی نمی‌شود"
             }
             toast(why, true)

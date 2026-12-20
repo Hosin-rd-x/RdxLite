@@ -33,7 +33,21 @@ public class SelfTest extends Activity {
             ok = false;
             r.append("hev=FAIL ").append(t);
         }
-        try {
+        final boolean mini = getResources().getBoolean(R.bool.mini);
+        r.append(mini ? " build=mini" : " build=full");
+        if (mini) try {
+            // Mini has no Xray: every V2Ray link must be refused, never started
+            String e = Core.check("trojan://pw@example.com:443?security=tls&sni=example.com&type=ws&path=%2Fx#t");
+            String e2 = Core.check("vless://11111111-1111-1111-1111-111111111111@example.com:443?security=tls#v");
+            String s = Core.start("ss://YWVzLTEyOC1nY206cHc@example.com:8388#s", 10899);
+            Core.stop();
+            if (e.isEmpty() || e2.isEmpty() || s.isEmpty()) { ok = false; r.append(" noxray=FAIL"); }
+            else r.append(" noxray=ok");
+        } catch (Throwable t) {
+            ok = false;
+            r.append(" noxray=FAIL ").append(t);
+        }
+        else try {
             String link = "trojan://pw@example.com:443?security=tls&sni=example.com&type=ws&path=%2Fx#t";
             String e = Core.check(link);
             String s = e.isEmpty() ? Core.start(link, 10899) : e;
@@ -47,7 +61,7 @@ public class SelfTest extends Activity {
         // delay probe: a server that never answers must give -1 within its timeout
         try {
             long t0 = System.currentTimeMillis();
-            int d = Core.delay("trojan://pw@192.0.2.1:443?security=tls&sni=example.com#dead", 1500);
+            int d = Core.delay(mini ? "ssh://u,p,@192.0.2.1:22#dead" : "trojan://pw@192.0.2.1:443?security=tls&sni=example.com#dead", 1500);
             long el = System.currentTimeMillis() - t0;
             if (d != -1 || el > 4000) { ok = false; r.append(" delay=FAIL d=").append(d).append(" t=").append(el); }
             else r.append(" delay=ok(").append(el).append("ms)");

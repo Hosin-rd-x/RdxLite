@@ -305,7 +305,7 @@ internal fun PortalTopBar(
             text = androidx.compose.ui.text.buildAnnotatedString {
                 append("\u2066RDX VPN\u2122 ")
                 pushStyle(androidx.compose.ui.text.SpanStyle(fontSize = MaterialTheme.typography.labelSmall.fontSize, color = cs.onSurfaceVariant))
-                append("Lite")
+                append(stringResource(R.string.brand_tag))
                 pop()
                 append("\u2069")
             },
@@ -856,7 +856,7 @@ private fun PortalDoor(
                         modifier = Modifier.fillMaxSize(),
                     )
                     Text(
-                        text = "Lite",
+                        text = stringResource(R.string.brand_tag),
                         color = ink,
                         fontSize = with(density) { (doorSize * 0.07f).toSp() },
                         lineHeight = with(density) { (doorSize * 0.07f).toSp() },
