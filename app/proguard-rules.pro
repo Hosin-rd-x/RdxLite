@@ -3,3 +3,4 @@
 -keepclasseswithmembernames class * { native <methods>; }
 -repackageclasses ''
 -allowaccessmodification
+-dontwarn org.jetbrains.annotations.**

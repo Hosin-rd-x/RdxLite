@@ -1,15 +1,21 @@
-plugins { id 'com.android.application' }
+plugins {
+    id 'com.android.application'
+    id 'org.jetbrains.kotlin.plugin.compose'
+}
 
 android {
     namespace 'com.rdx.lite'
-    compileSdk 35
+    compileSdk 37
     defaultConfig {
         applicationId 'com.rdx.lite'
-        minSdk 21
+        // v1.3.0: Jetpack Compose (the real RDX VPN UI) needs Android 6.0+.
+        minSdk 24
         targetSdk 33
         versionCode Integer.parseInt(System.getenv('RDX_VCODE') ?: '1')
         versionName System.getenv('RDX_VNAME') ?: '1.0.0'
+        vectorDrawables { useSupportLibrary false }
     }
+    androidResources { localeFilters += ['fa'] }
     signingConfigs {
         release {
             def ks = System.getenv('RDX_KS_FILE')
@@ -49,12 +55,40 @@ android {
             useLegacyPackaging false
             keepDebugSymbols += '**/*.so'
         }
-        resources { excludes += ['META-INF/**', 'kotlin/**', '**.properties'] }
+        resources { excludes += ['META-INF/**', 'kotlin/**', '**.properties', 'DebugProbesKt.bin', '**.kotlin_builtins'] }
     }
     compileOptions {
-        sourceCompatibility JavaVersion.VERSION_1_8
-        targetCompatibility JavaVersion.VERSION_1_8
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
     }
+    buildFeatures { compose true; buildConfig false }
     lint { checkReleaseBuilds false; abortOnError false }
     dependenciesInfo { includeInApk false; includeInBundle false }
+}
+
+dependencies {
+    // Same libraries and versions as RDX VPN 3.8.27-beta.6, Android only.
+    implementation platform('androidx.compose:compose-bom:2026.09.00')
+    implementation 'androidx.compose.ui:ui'
+    implementation 'androidx.compose.foundation:foundation'
+    implementation 'androidx.compose.animation:animation'
+    implementation 'androidx.compose.material3:material3:1.5.0-beta01'
+    implementation 'androidx.graphics:graphics-shapes:1.1.0'
+    implementation 'androidx.activity:activity-compose:1.13.0'
+    implementation 'com.materialkolor:material-kolor:5.0.1'
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+        freeCompilerArgs.addAll(['-Xskip-metadata-version-check', '-opt-in=androidx.compose.material3.ExperimentalMaterial3Api', '-opt-in=androidx.compose.material3.ExperimentalMaterial3ExpressiveApi'])
+    }
+}
+
+configurations.configureEach {
+    resolutionStrategy {
+        force 'org.jetbrains.kotlin:kotlin-stdlib:2.2.10',
+              'org.jetbrains.kotlin:kotlin-stdlib-jdk7:2.2.10',
+              'org.jetbrains.kotlin:kotlin-stdlib-jdk8:2.2.10'
+    }
 }

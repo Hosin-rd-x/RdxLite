@@ -89,6 +89,14 @@ public class SelfTest extends Activity {
             ok = false;
             r.append(" pick=FAIL ").append(t);
         }
+        try {
+            String g = SelfChecks.run();
+            if (g.isEmpty()) r.append(" groups=ok");
+            else { ok = false; r.append(" groups=FAIL ").append(g); }
+        } catch (Throwable t) {
+            ok = false;
+            r.append(" groups=FAIL ").append(t);
+        }
         Log.i("RDXSELFTEST", (ok ? "PASS " : "FAIL ") + r);
 
         // informational: real delay through the live subscription from the emulator (names only)
