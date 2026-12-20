@@ -17,6 +17,8 @@ import (
 	"sync"
 	"time"
 
+	xnet "github.com/xtls/xray-core/common/net"
+	xcore "github.com/xtls/xray-core/core"
 	"golang.org/x/net/proxy"
 	"rdxlite/rdx"
 )
@@ -102,6 +104,7 @@ func main() {
 	fmt.Printf("built+started=%d failed=%d skipped(non-v2ray)=%d http-ok=%d udp-ok=%d\n", ok, bad, skip, httpOK, udpOK)
 	fmt.Printf("ssh lines=%d ssh http-ok=%d\n", sshLines, sshOK)
 	delayOK := delayTest(links)
+	compareTest(links)
 	if bad > 0 || httpOK == 0 || udpOK == 0 || !delayOK || (sshLines > 0 && sshOK == 0) {
 		os.Exit(1)
 	}
@@ -200,4 +203,115 @@ func delayTest(links []string) bool {
 		fmt.Printf("auto would pick: %s (%dms)\n", name(links[best]), bestD)
 	}
 	return good > 0
+}
+
+// rdxMethod is RDX VPN's own probe, copied from AndroidLibXrayLite
+// measureInstDelay (what Libv2ray.measureOutboundDelay runs): net/http client
+// with keep-alive through a fresh instance, https generate_204 twice, min.
+func rdxMethod(link string) int {
+	if strings.HasPrefix(strings.ToLower(link), "ssh://") {
+		return tcpMethod(link)
+	}
+	cfg, err := rdx.Config(link, 0)
+	if err != nil {
+		return -1
+	}
+	inst, err := xcore.New(cfg)
+	if err != nil {
+		return -1
+	}
+	if inst.Start() != nil {
+		inst.Close()
+		return -1
+	}
+	defer inst.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+	tr := &http.Transport{
+		TLSHandshakeTimeout: 6 * time.Second,
+		DialContext: func(_ context.Context, network, addr string) (net.Conn, error) {
+			h, p, _ := net.SplitHostPort(addr)
+			var port int
+			fmt.Sscanf(p, "%d", &port)
+			return xcore.Dial(ctx, inst, xnetDest(h, port))
+		},
+	}
+	defer tr.CloseIdleConnections()
+	cl := &http.Client{Transport: tr}
+	best := -1
+	for i := 0; i < 2; i++ {
+		req, _ := http.NewRequestWithContext(ctx, "GET", "https://www.gstatic.com/generate_204", nil)
+		t := time.Now()
+		resp, err := cl.Do(req)
+		if err != nil {
+			continue
+		}
+		io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != 204 && resp.StatusCode != 200 {
+			continue
+		}
+		ms := int(time.Since(t).Milliseconds())
+		if best < 0 || ms < best {
+			best = ms
+		}
+	}
+	return best
+}
+
+// tcpMethod: RDX VPN's ping for SSH (TCP connect to the server, DNS outside the timing).
+func tcpMethod(link string) int {
+	u, err := url.Parse(link)
+	if err != nil {
+		return -1
+	}
+	ips, err := net.LookupHost(u.Hostname())
+	if err != nil || len(ips) == 0 {
+		return -1
+	}
+	t := time.Now()
+	c, err := net.DialTimeout("tcp", net.JoinHostPort(ips[0], u.Port()), 2500*time.Millisecond)
+	if err != nil {
+		return -1
+	}
+	c.Close()
+	ms := int(time.Since(t).Milliseconds())
+	if ms < 1 {
+		ms = 1
+	}
+	return ms
+}
+
+// compareTest: Lite's rdx.Delay next to RDX VPN's method on every live line, one at a time.
+func compareTest(links []string) {
+	near, n := 0, 0
+	for _, l := range links {
+		var a int
+		if strings.HasPrefix(strings.ToLower(l), "ssh://") {
+			a = tcpMethod(l)
+		} else {
+			a = rdx.Delay(l, 8000)
+		}
+		b := rdxMethod(l)
+		mark := ""
+		if a > 0 && b > 0 {
+			n++
+			d := a - b
+			if d < 0 {
+				d = -d
+			}
+			if d <= 30 || d*100 <= b*25 {
+				near++
+				mark = "close"
+			} else {
+				mark = "FAR"
+			}
+		}
+		fmt.Printf("CMP %s: lite=%dms rdx=%dms %s\n", name(l), a, b, mark)
+	}
+	fmt.Printf("CMP summary: %d/%d close (within 30ms or 25%%)\n", near, n)
+}
+
+func xnetDest(h string, port int) xnet.Destination {
+	return xnet.TCPDestination(xnet.ParseAddress(h), xnet.Port(port))
 }

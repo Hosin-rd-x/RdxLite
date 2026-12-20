@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">ریحانه VPN</string>
+    <!-- heart mark (as in v1.3.0) in the door, launcher and notification -->
+    <bool name="brand_rdx">false</bool>
+</resources>
